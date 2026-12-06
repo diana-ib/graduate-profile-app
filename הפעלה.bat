@@ -43,7 +43,7 @@ echo  ממחשב אחר באותה רשת: כתובת המחשב הזה, פור�
 echo  לעצירה: סגרי את החלון הזה.
 echo.
 
-python -m streamlit run streamlit_app.py
+python -m streamlit run streamlit_app.py --server.address 0.0.0.0 --server.port 8501 --server.headless false --browser.serverAddress localhost
 if errorlevel 1 (
   echo.
   echo  ההפעלה נכשלה.

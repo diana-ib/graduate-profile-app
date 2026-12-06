@@ -1,11 +1,10 @@
+# Server address/port/headless are set by the launcher (הפעלה.bat) for local use,
+# so Streamlit Community Cloud can apply its own values.
 [server]
-address = "0.0.0.0"
-port = 8501
-headless = false
+headless = true
 
 [browser]
 gatherUsageStats = false
-serverAddress = "localhost"
 
 [theme]
 base = "light"
