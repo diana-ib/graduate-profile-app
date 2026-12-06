@@ -1,0 +1,382 @@
+# -*- coding: utf-8 -*-
+"""Build evaluation database from survey Excel files."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Optional
+
+import pandas as pd
+
+from app.config import COLS_TO_DROP, TYPE_AMITIM, TYPE_ATZMIT, TYPE_SEGEL
+from app.tabular_io import expand_id_set, load_ids_table, load_var_names, resolve_input_file
+
+_ATZMIT_META_HINTS = (
+    "מספר סקר",
+    "מועד תחילת",
+    "מועד עדכון",
+    "מזהה משיב",
+    "שם פרטי",
+    "שם משפחה",
+    "דוא",
+    "טלפון",
+    "שפה משיב",
+    "מדריכה",
+    "ערוץ מענה",
+    "סטטוס",
+    "תפקיד",
+)
+
+
+def normalize_person_id(value) -> Optional[str]:
+    if value is None or (isinstance(value, float) and pd.isna(value)):
+        return None
+    s = str(value).strip()
+    match = re.search(r"\d{8,9}", s)
+    return match.group(0) if match else None
+
+
+class DatabaseBuilder:
+    def __init__(self, var_names_path: Path):
+        self.var_names = load_var_names(var_names_path)
+
+    @staticmethod
+    def safe_mean(row) -> float:
+        """Mean of real scores only. Empty cells and 0 are ignored."""
+        row = pd.to_numeric(row, errors="coerce")
+        row = row.mask(row == 0)
+        row = row.dropna()
+        if len(row) == 0:
+            return float("nan")
+        return round(float(row.mean()), 1)
+
+    @staticmethod
+    def get_person_id(col_name) -> Optional[str]:
+        match = re.search(r"\d{8,9}", str(col_name))
+        return match.group(0) if match else None
+
+    @staticmethod
+    def get_person_name(col_name) -> str:
+        match = re.search(r"[א-ת\s()']+", str(col_name))
+        return match.group(0).strip() if match else ""
+
+    def get_question_heb(self, col_name) -> str:
+        raw = str(col_name).strip()
+        cleaned = re.sub(r"\s*-\s*Q\d+\s*$", "", raw, flags=re.I).strip()
+        if re.fullmatch(r"\d{8,9}", cleaned):
+            return ""
+        best = None
+        best_len = 0
+        for v in self.var_names:
+            heb = v.rsplit(" - ", 1)[-1].strip()
+            for token in (v, heb):
+                if token and token in cleaned and len(token) > best_len:
+                    best = v
+                    best_len = len(token)
+        if best:
+            return best
+        if " - " in cleaned:
+            return cleaned.split(" - ", 1)[1].strip()
+        return cleaned
+
+    def generate_person_df(
+        self,
+        df: pd.DataFrame,
+        pid: str,
+        rater_id_col: Optional[str] = None,
+        exclude_self: bool = False,
+    ) -> pd.DataFrame:
+        person_cols = df.filter(regex=str(pid), axis=1)
+        if person_cols.shape[1] == 0:
+            return pd.DataFrame(columns=["id", "question", "rate"])
+
+        sub = person_cols.copy()
+        if rater_id_col and rater_id_col in df.columns:
+            sub[rater_id_col] = df[rater_id_col].astype(str).values
+            if exclude_self:
+                sub = sub[sub[rater_id_col] != str(pid)]
+            sub = sub.drop(columns=[rater_id_col])
+
+        p = sub.T
+        p["rate"] = p.apply(lambda row: self.safe_mean(row), axis=1)
+        p["id"] = str(pid)
+        p["question"] = p.index.map(self.get_question_heb)
+        p = p[p["question"].astype(str).str.len() > 1]
+        p = p[p["rate"].notna()]
+        return p[["id", "question", "rate"]].reset_index(drop=True)
+
+    @staticmethod
+    def read_file(path: Path, is_self: bool = False) -> pd.DataFrame:
+        if is_self:
+            return pd.read_excel(path)
+        return pd.read_excel(path, header=[1, 2])
+
+    @staticmethod
+    def process_columns(columns) -> pd.Index:
+        return columns.to_flat_index().map(
+            lambda x: " - ".join([item for item in x if "Unnamed" not in str(item)])
+        )
+
+    def process_file(self, path: Path, is_self: bool = False, drop: bool = False) -> pd.DataFrame:
+        df = self.read_file(path, is_self=is_self)
+        if not is_self:
+            df.columns = self.process_columns(df.columns)
+        if drop:
+            df = df.drop(columns=COLS_TO_DROP, errors="ignore")
+        return df
+
+    def read_segel(self, path: Path) -> pd.DataFrame:
+        df = self.process_file(path, is_self=False, drop=False)
+        df = df.drop(columns=[c for c in COLS_TO_DROP if c in df.columns], errors="ignore")
+        ids = list({self.get_person_id(c) for c in df.columns[1:]})
+        ids = [i for i in ids if i]
+        out = pd.concat(
+            [
+                self.generate_person_df(df, i, rater_id_col="מזהה משיב", exclude_self=False)
+                for i in ids
+            ],
+            ignore_index=True,
+        )
+        out["type"] = TYPE_SEGEL
+        return out
+
+    def read_amitim(self, path: Path) -> pd.DataFrame:
+        df = self.process_file(path, is_self=False, drop=False)
+        df = df.drop(columns=[c for c in COLS_TO_DROP if c in df.columns], errors="ignore")
+        ids = list({self.get_person_id(c) for c in df.columns[1:]})
+        ids = [i for i in ids if i]
+        out = pd.concat(
+            [
+                self.generate_person_df(df, i, rater_id_col="מזהה משיב", exclude_self=True)
+                for i in ids
+            ],
+            ignore_index=True,
+        )
+        out["type"] = TYPE_AMITIM
+        return out
+
+    def read_atzmit(self, path: Path) -> pd.DataFrame:
+        df = pd.read_excel(path, header=None)
+        df = df.dropna(how="all")
+        if df.empty:
+            return pd.DataFrame(columns=["id", "question", "rate", "type"])
+
+        header_row = None
+        for i in range(min(12, len(df))):
+            joined = " ".join(str(v) for v in df.iloc[i].tolist() if pd.notna(v))
+            if "מזהה משיב" in joined or ("מזהה" in joined and "שם פרטי" in joined):
+                header_row = i
+                break
+
+        if header_row is None:
+            id_idx = 0
+            data = df
+            answer_idxs = list(range(1, df.shape[1]))
+        else:
+            headers = ["" if pd.isna(v) else str(v) for v in df.iloc[header_row].tolist()]
+            data = df.iloc[header_row + 1 :].copy()
+            id_idx = next((i for i, h in enumerate(headers) if "מזהה משיב" in h), None)
+            if id_idx is None:
+                best_i, best_n = 0, -1
+                for i in range(data.shape[1]):
+                    n = sum(1 for v in data.iloc[:, i] if normalize_person_id(v))
+                    if n > best_n:
+                        best_i, best_n = i, n
+                id_idx = best_i
+            answer_idxs = []
+            for i, h in enumerate(headers):
+                if i == id_idx:
+                    continue
+                if any(hint in h for hint in _ATZMIT_META_HINTS):
+                    continue
+                col = pd.to_numeric(data.iloc[:, i], errors="coerce")
+                valid = col.dropna()
+                if len(valid) >= 3 and float((valid.between(1, 10)).mean()) >= 0.7:
+                    answer_idxs.append(i)
+            if not answer_idxs:
+                answer_idxs = [i for i in range(data.shape[1]) if i != id_idx]
+
+        dfs = []
+        for _, row in data.iterrows():
+            pid = normalize_person_id(row.iloc[id_idx] if id_idx < len(row) else None)
+            if not pid:
+                continue
+            rates = pd.to_numeric(row.iloc[answer_idxs], errors="coerce")
+            n = min(len(rates), len(self.var_names))
+            for i in range(n):
+                rate = rates.iloc[i]
+                if pd.isna(rate) or float(rate) == 0:
+                    continue
+                dfs.append(
+                    {
+                        "id": pid,
+                        "question": self.var_names[i],
+                        "rate": float(rate),
+                    }
+                )
+
+        out = pd.DataFrame(dfs) if dfs else pd.DataFrame(columns=["id", "question", "rate"])
+        out["type"] = TYPE_ATZMIT
+        return out
+
+    def build_all(
+        self,
+        atzmit_path: Path,
+        segel_path: Path,
+        amitim_path: Optional[Path] = None,
+        period: str = "START_OF_YEAR",
+    ) -> pd.DataFrame:
+        parts = [self.read_atzmit(atzmit_path), self.read_segel(segel_path)]
+        if amitim_path and amitim_path.exists():
+            parts.append(self.read_amitim(amitim_path))
+        df = pd.concat(parts, ignore_index=True)
+        df.insert(1, "period", period)
+        df = df[["id", "period", "type", "question", "rate"]]
+        return df
+
+    def get_table_file(self, segel_path: Path, segel_df: pd.DataFrame) -> pd.DataFrame:
+        names = {}
+        for c in self.process_file(segel_path, is_self=False, drop=True).columns:
+            pid = self.get_person_id(c)
+            pname = self.get_person_name(c) if pid else None
+            if pid and pname:
+                names[pid] = pname
+        df = segel_df.copy()
+        df["name"] = df["id"].map(names)
+        t = df.pivot_table(
+            index=["id", "name"],
+            columns="question",
+            values="rate",
+            aggfunc="mean",
+        )
+        ordered_cols = [q for q in self.var_names if q in t.columns]
+        other_cols = [c for c in t.columns if c not in ordered_cols]
+        t = t[ordered_cols + other_cols]
+        t.index.names = [None, None]
+        t.columns.name = None
+        return t
+
+    def get_segel_scores_file(self, segel_path: Path) -> pd.DataFrame:
+        df = self.process_file(segel_path, is_self=False, drop=False)
+        for col in ["שם משפחה משיב", "שם פרטי משיב"]:
+            if col not in df.columns:
+                df[col] = ""
+        df["שם משיב"] = (
+            df["שם פרטי משיב"].astype(str).str.strip()
+            + " "
+            + df["שם משפחה משיב"].astype(str).str.strip()
+        )
+        df = df.set_index("שם משיב")
+        df = df.drop(
+            columns=[c for c in COLS_TO_DROP + ["מזהה משיב"] if c in df.columns],
+            errors="ignore",
+        )
+        names = {
+            self.get_person_id(c): self.get_person_name(c)
+            for c in df.columns
+            if self.get_person_id(c)
+        }
+        detected_questions = list({self.get_question_heb(c) for c in df.columns})
+        questions = [q for q in self.var_names if q in detected_questions] + [
+            q for q in detected_questions if q not in self.var_names
+        ]
+        dfs = []
+        for q in questions:
+            q_cols = [c for c in df.columns if self.get_question_heb(c) == q]
+            if not q_cols:
+                continue
+            q_df = df[q_cols].apply(pd.to_numeric, errors="coerce")
+            q_df = q_df.mask(q_df == 0)
+            q_df.columns = [self.get_person_id(c) for c in q_cols]
+            q_df = q_df.loc[:, [c is not None and c != "" for c in q_df.columns]]
+            if q_df.empty or q_df.shape[1] == 0:
+                continue
+            q_df = q_df.T
+            q_df = q_df.groupby(level=0).mean()
+            q_df["name"] = q_df.index.map(lambda x: names.get(x, ""))
+            q_df = q_df.reset_index().drop_duplicates(subset=["index"]).set_index(["index", "name"])
+            q_df = pd.concat([q_df], keys=[q], axis=1)
+            dfs.append(q_df)
+        if not dfs:
+            raise ValueError("לא נמצאו נתוני סגל לבניית הקובץ")
+        result = pd.concat(dfs, axis=1)
+        result.index.names = [None, None]
+        result.columns.names = [None, None]
+        return result
+
+
+def build_database(
+    uploads_dir: Path,
+    data_dir: Path,
+    period: str = "START_OF_YEAR",
+    include_peers: bool = True,
+) -> dict:
+    """Build database and auxiliary files; return summary metadata."""
+    var_names_path = resolve_input_file(uploads_dir, "var_names")
+    if var_names_path is None:
+        raise FileNotFoundError("חסר קובץ var_names.xlsx")
+    builder = DatabaseBuilder(var_names_path)
+
+    atzmit_path = uploads_dir / "atzmit.xlsx"
+    segel_path = uploads_dir / "segel.xlsx"
+    amitim_path = uploads_dir / "amitim.xlsx"
+
+    df = builder.build_all(
+        atzmit_path=atzmit_path,
+        segel_path=segel_path,
+        amitim_path=amitim_path if include_peers and amitim_path.exists() else None,
+        period=period,
+    )
+
+    ids_path = resolve_input_file(uploads_dir, "ids")
+    roster: set[int] = set()
+    if ids_path is not None:
+        _names, all_ids = load_ids_table(ids_path)
+        roster = expand_id_set(all_ids)
+        if roster and not df.empty:
+            df = df.copy()
+            df["_id_num"] = pd.to_numeric(df["id"], errors="coerce")
+            keep = df["_id_num"].apply(
+                lambda v: False if pd.isna(v) else bool(expand_id_set([int(v)]) & roster)
+            )
+            df = df.loc[keep].drop(columns=["_id_num"])
+
+    segel_df = builder.read_segel(segel_path)
+    if roster and not segel_df.empty:
+        segel_df = segel_df.copy()
+        segel_df["_id_num"] = pd.to_numeric(segel_df["id"], errors="coerce")
+        keep = segel_df["_id_num"].apply(
+            lambda v: False if pd.isna(v) else bool(expand_id_set([int(v)]) & roster)
+        )
+        segel_df = segel_df.loc[keep].drop(columns=["_id_num"])
+    table_df = builder.get_table_file(segel_path, segel_df)
+    segel_scores_df = builder.get_segel_scores_file(segel_path)
+    if roster and not segel_scores_df.empty:
+        level0 = segel_scores_df.index.get_level_values(0)
+        mask = []
+        for pid in level0:
+            try:
+                mask.append(bool(expand_id_set([int(float(pid))]) & roster))
+            except (TypeError, ValueError):
+                mask.append(False)
+        segel_scores_df = segel_scores_df.loc[mask]
+
+    csv_path = data_dir / "database.csv"
+    df.to_csv(csv_path, index=False, encoding="utf-8-sig")
+
+    xlsx_path = data_dir / "database.xlsx"
+    df.to_excel(xlsx_path, index=False)
+
+    table_df.to_excel(data_dir / "table.xlsx")
+    segel_scores_df.to_excel(data_dir / "segel-scores.xlsx")
+
+    type_counts = df["type"].value_counts().to_dict() if not df.empty else {}
+    return {
+        "dataframe": df,
+        "csv_path": csv_path,
+        "student_count": df["id"].nunique(),
+        "question_count": df["question"].nunique(),
+        "type_counts": type_counts,
+        "row_count": len(df),
+    }

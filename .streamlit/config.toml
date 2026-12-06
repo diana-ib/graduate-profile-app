@@ -1,0 +1,20 @@
+[server]
+address = "0.0.0.0"
+port = 8501
+headless = false
+
+[browser]
+gatherUsageStats = false
+serverAddress = "localhost"
+
+[theme]
+base = "light"
+primaryColor = "#0F766E"
+backgroundColor = "#F6F7F5"
+secondaryBackgroundColor = "#EDF1EF"
+textColor = "#1C2826"
+baseRadius = "0.6rem"
+
+[theme.sidebar]
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F1F4F2"

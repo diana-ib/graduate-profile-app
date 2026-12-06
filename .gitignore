@@ -1,0 +1,17 @@
+workspace/
+
+# Real student data (names, ID numbers) — never commit
+input/
+programs/
+
+# Local-only
+_backup/
+.claude/settings.local.json
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+.DS_Store

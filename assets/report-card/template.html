@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="he">
+<title>Report Card - {ID}</title>
+<meta charset="UTF-8">
+<style>
+body {
+  direction: rtl;
+  width: 21cm;
+  height: 29.7cm;
+  margin: 1.5cm 3.5cm 2.5cm 3.5cm;
+  font-family: sans-serif;
+}
+@media print {
+  body {
+    margin: 0;
+  }
+}
+div.top {
+  margin-bottom: 0.5cm;
+}
+img.logo {
+  height: 4.5cm;
+  background: #ffffff;
+}
+p.date {
+  text-align: left;
+  float: left;
+}
+div {
+  margin-top: 0.7cm;
+  margin-bottom: 0.7cm;
+}
+p {
+  margin-top: 0.2cm;
+  margin-bottom: 0.2cm;
+}
+p.name {
+  text-align: center;
+  font-size: 18px;
+  font-weight: bold;
+}
+table.t {
+  border: 2px solid #FFFFFF;
+  width: 100%;
+  margin-top: 0.5cm;
+  margin-bottom: 0.5cm;
+  text-align: center;
+  border-collapse: collapse;
+}
+table.t td, table.t th {
+  border: 1px solid #DDDDDD;
+  padding: 0.1cm 0.2cm 0.1cm 0.2cm;
+}
+table.t tbody td {
+  font-size: 16px;
+}
+table.t thead {
+  background: #FFFFFF;
+  border-bottom: 2px solid #333333;
+}
+table.t thead th {
+  font-size: 14px;
+  font-weight: bold;
+  color: #333333;
+  text-align: center;
+  border-left: 2px solid #333333;
+  border: 0px;
+  border-bottom: 2px solid #000000;
+}
+table.t thead th:first-child {
+  border-left: none;
+}
+table.t tr.group_start {
+  border-top: 2px solid #000000;
+}
+table.t tbody tr td.text {
+  text-align: right;
+}
+table.t tbody tr td:last-child {
+  color: #555555;
+}
+.green {
+  color: #11cc11;
+  font-weight: bold;
+}
+.red {
+  color: #ee1111;
+  font-weight: bold;
+}
+.arrow {
+  color: #555555;
+}
+.legend {
+  font-weight: bold;
+}
+</style>
+<body>
+<div class="top">
+<img class="logo" src="logo.png"/>
+<p class="date">{DATE}</p>
+</div>
+<div>
+<p class="name">{NAME} {ID}</p>
+</div>
+<div>
+<table class="t">
+<thead>
+<tr>
+{TABLE_HEAD}
+</tr>
+</thead>
+<tbody>
+{TABLE_BODY}
+</tbody>
+</table>
+</div>
+<div>
+{LEGEND}
+</div>
+</body>
+</html>
