@@ -83,4 +83,7 @@ def get_pdfkit_config():
     wkhtml = find_wkhtmltopdf()
     if wkhtml is None:
         return None
+    if os.name != "nt":
+        # Linux servers (e.g. Streamlit Cloud) have no display; render offscreen.
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     return pdfkit.configuration(wkhtmltopdf=str(wkhtml))

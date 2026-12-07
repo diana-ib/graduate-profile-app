@@ -986,6 +986,7 @@ with card2:
             st.session_state.last_result = {
                 "program": program_label, "year": year, "period": period,
                 "report_count": result["reports"]["report_count"],
+                "pdf_count": result["reports"].get("pdf_count", 0),
                 "student_count": result["reports"]["student_count"],
                 "row_count": result["build"].get("row_count"),
                 "type_counts": result["build"].get("type_counts") or {},
@@ -1012,11 +1013,12 @@ with card3:
                 f"התוצאות הבאות הן של {res['program']} {res['year']} · {PERIOD_HE.get(res['period'])} — "
                 "ההגדרות בסרגל הצד השתנו מאז.", icon=":material/history:",
             )
-        m = st.columns(4)
+        m = st.columns(5)
         m[0].metric("חניכים", res["student_count"])
         m[1].metric("כרטיסים", res["report_count"])
-        m[2].metric("שורות במאגר", res["row_count"] if res["row_count"] is not None else "—")
-        m[3].metric("הערות", len(res["warnings"]))
+        m[2].metric("קובצי PDF", res.get("pdf_count", 0))
+        m[3].metric("שורות במאגר", res["row_count"] if res["row_count"] is not None else "—")
+        m[4].metric("הערות", len(res["warnings"]))
 
         d1, d2 = st.columns([2, 1])
         with d1:

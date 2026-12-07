@@ -226,12 +226,18 @@ def gen_report(
         if pdf_config is not None:
             import pdfkit
 
-            pdfkit.from_file(
-                str(html_path),
-                str(path.with_suffix(".pdf")),
-                configuration=pdf_config,
-                options={"enable-local-file-access": ""},
-            )
+            pdf_path = path.with_suffix(".pdf")
+            try:
+                pdfkit.from_file(
+                    str(html_path),
+                    str(pdf_path),
+                    configuration=pdf_config,
+                    options={"enable-local-file-access": "", "encoding": "UTF-8", "quiet": ""},
+                )
+            except OSError:
+                # wkhtmltopdf exits non-zero on harmless warnings; only fail if no PDF was written.
+                if not (pdf_path.exists() and pdf_path.stat().st_size > 0):
+                    raise
 
     return html_path
 
@@ -327,4 +333,5 @@ def generate_all_reports(
         "generated_files": generated,
         "student_count": len(all_ids),
         "report_count": len(generated),
+        "pdf_count": sum(1 for p in generated if p.with_suffix(".pdf").exists()),
     }
