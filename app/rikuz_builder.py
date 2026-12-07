@@ -405,7 +405,6 @@ def load_start_potential_from_rikuz(path: Path) -> dict[int, float]:
         return {}
     df = pd.read_excel(path, header=None)
     out: dict[int, float] = {}
-    weight_sum = sum(QUESTION_WEIGHTS) or 1.0
     for i in range(len(df)):
         try:
             sid = int(float(df.iloc[i, 0]))
@@ -413,26 +412,25 @@ def load_start_potential_from_rikuz(path: Path) -> dict[int, float]:
             continue
         pot = df.iloc[i, 21] if df.shape[1] > 21 else None
         try:
-            if pot is not None and pd.notna(pot) and not isinstance(pot, str):
+            if pot is not None and pd.notna(pot) and not isinstance(pot, str) and float(pot) != 0:
                 out[sid] = float(pot)
                 continue
         except Exception:
             pass
         # Compute from question columns C..P (indices 2..15)
+        # Empty cells and 0 are left out: divide by the weights of answered questions only.
         total = 0.0
-        ok = False
+        weight_sum = 0.0
         for qi, w in enumerate(QUESTION_WEIGHTS):
             col = 2 + qi
             if col >= df.shape[1]:
                 break
-            val = df.iloc[i, col]
-            try:
-                if val is not None and pd.notna(val):
-                    total += float(val) * w
-                    ok = True
-            except Exception:
+            val = pd.to_numeric(df.iloc[i, col], errors="coerce")
+            if pd.isna(val) or float(val) == 0:
                 continue
-        if ok:
+            total += float(val) * w
+            weight_sum += w
+        if weight_sum:
             out[sid] = total / weight_sum
     return out
 
@@ -519,7 +517,8 @@ def staff_matrix_from_nemala(
                     rate = float(row.rate)
                 except Exception:
                     continue
-                if rate == 0:
+                # Empty cells (NaN) and 0 are not part of the average.
+                if pd.isna(rate) or rate == 0:
                     continue
                 score_bags.setdefault((pid, q_match), []).append(rate)
 
