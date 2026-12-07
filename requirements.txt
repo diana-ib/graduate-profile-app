@@ -3,3 +3,7 @@ pandas>=3.0,<4
 openpyxl>=3.1
 yattag>=1.16
 pdfkit>=1.0
+# PDF engine for Linux hosts (Streamlit Cloud); Windows uses wkhtmltopdf.
+weasyprint>=62; sys_platform == "linux"
+# TEMP: renders the cloud PDF self-check (?pdfcheck=1) to an image; remove after verification.
+pypdfium2>=4; sys_platform == "linux"

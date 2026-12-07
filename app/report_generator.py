@@ -19,8 +19,8 @@ from app.config import (
     TYPE_AMITIM,
     TYPE_ATZMIT,
     TYPE_SEGEL,
-    get_pdfkit_config,
 )
+from app.pdf_render import html_to_pdf
 from app.tabular_io import expand_id_set, load_database_frame, load_ids_table, repair_mojibake
 from app.scoring_rules import (
     DEFAULT_THRESHOLDS,
@@ -222,22 +222,7 @@ def gen_report(
         f.write(html)
 
     if generate_pdf:
-        pdf_config = get_pdfkit_config()
-        if pdf_config is not None:
-            import pdfkit
-
-            pdf_path = path.with_suffix(".pdf")
-            try:
-                pdfkit.from_file(
-                    str(html_path),
-                    str(pdf_path),
-                    configuration=pdf_config,
-                    options={"enable-local-file-access": "", "encoding": "UTF-8", "quiet": ""},
-                )
-            except OSError:
-                # wkhtmltopdf exits non-zero on harmless warnings; only fail if no PDF was written.
-                if not (pdf_path.exists() and pdf_path.stat().st_size > 0):
-                    raise
+        html_to_pdf(html_path, path.with_suffix(".pdf"))
 
     return html_path
 
