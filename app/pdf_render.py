@@ -25,10 +25,9 @@ img.logo { height: 3.2cm; }
 div { margin-top: 0.4cm; margin-bottom: 0.4cm; }
 div.top { display: flex; justify-content: space-between; align-items: flex-start; }
 p.date { float: none; margin: 0; }
-table.t { page-break-inside: auto; table-layout: fixed; }
-table.t thead th:nth-child(1) { width: 17%; }
-table.t thead th:nth-child(2) { width: 33%; }
-table.t thead th:nth-child(n+3) { width: 10%; }
+table.t { page-break-inside: auto; }
+table.t thead th:nth-child(1) { width: 18%; }
+table.t thead th:nth-child(2) { width: 34%; }
 table.t tr { page-break-inside: avoid; }
 table.t tbody td { font-size: 12px; }
 table.t thead th { font-size: 11px; }
