@@ -23,7 +23,12 @@ html, body { width: auto !important; height: auto !important; margin: 0 !importa
 body { font-family: "DejaVu Sans", sans-serif; }
 img.logo { height: 3.2cm; }
 div { margin-top: 0.4cm; margin-bottom: 0.4cm; }
-table.t { page-break-inside: auto; }
+div.top { display: flex; justify-content: space-between; align-items: flex-start; }
+p.date { float: none; margin: 0; }
+table.t { page-break-inside: auto; table-layout: fixed; }
+table.t thead th:nth-child(1) { width: 17%; }
+table.t thead th:nth-child(2) { width: 33%; }
+table.t thead th:nth-child(n+3) { width: 10%; }
 table.t tr { page-break-inside: avoid; }
 table.t tbody td { font-size: 12px; }
 table.t thead th { font-size: 11px; }
