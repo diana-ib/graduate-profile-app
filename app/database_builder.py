@@ -194,7 +194,15 @@ class DatabaseBuilder:
                 valid = col.dropna()
                 if len(valid) >= 3 and float((valid.between(1, 10)).mean()) >= 0.7:
                     answer_idxs.append(i)
-            if not answer_idxs:
+            if answer_idxs:
+                # Answers are matched to questions by position, so a question that few
+                # students answered must not be skipped: keep the whole run of columns.
+                answer_idxs = [
+                    i
+                    for i in range(answer_idxs[0], answer_idxs[-1] + 1)
+                    if i != id_idx and not any(hint in headers[i] for hint in _ATZMIT_META_HINTS)
+                ]
+            else:
                 answer_idxs = [i for i in range(data.shape[1]) if i != id_idx]
 
         dfs = []

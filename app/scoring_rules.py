@@ -44,9 +44,12 @@ def self_vs_staff_arrow(
 ) -> str:
     self_val = _to_float(self_score)
     staff_val = _to_float(staff_score)
-    if self_val is None or staff_val is None:
+    # 0 counts as an empty cell, so it never produces an arrow.
+    if not self_val or not staff_val or self_val != self_val or staff_val != staff_val:
         return ""
-    diff = self_val - staff_val
+    # Compare the scores as printed on the card (1 decimal). Without rounding,
+    # pairs such as 3.1 vs 5.1 give 1.9999… and the arrow was silently dropped.
+    diff = round(round(self_val, 1) - round(staff_val, 1), 1)
     if diff >= thresholds.arrow_diff_min:
         return "▲"
     if diff <= -thresholds.arrow_diff_min:
