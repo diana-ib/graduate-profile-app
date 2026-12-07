@@ -61,6 +61,28 @@ def repair_mojibake(text: str) -> str:
     return text
 
 
+def full_name(first: str, last: str) -> str:
+    """Join first + last name without repeating words.
+
+    Some rosters put the full name in both columns (or the last name inside the
+    first-name column); those must not show the name twice.
+    """
+    first = " ".join((first or "").split())
+    last = " ".join((last or "").split())
+    if not last or last == first or f" {last} " in f" {first} ":
+        name = first
+    elif not first or f" {first} " in f" {last} ":
+        name = last
+    else:
+        name = f"{first} {last}"
+    words = name.split()
+    # Collapse a name written twice in a row, e.g. "A B A B" -> "A B".
+    n = len(words)
+    if n % 2 == 0 and n and words[: n // 2] == words[n // 2 :]:
+        words = words[: n // 2]
+    return " ".join(words)
+
+
 def load_ids_table(path: Path) -> tuple[dict[int, str], list[int]]:
     if path.suffix.lower() in _EXCEL_SUFFIXES:
         df = pd.read_excel(path)
@@ -98,7 +120,7 @@ def load_ids_table(path: Path) -> tuple[dict[int, str], list[int]]:
         if not id_raw.isdigit():
             continue
         sid = int(id_raw)
-        name_per_id[sid] = f"{first} {last}".strip()
+        name_per_id[sid] = full_name(first, last)
         all_ids.append(sid)
     return name_per_id, all_ids
 

@@ -165,6 +165,8 @@ def gen_report(
     html = html.replace("{ID}", str(id_))
     display_name = repair_mojibake(name_per_id.get(id_, "") or "")
     html = html.replace("{NAME}", display_name)
+    heading = f"{display_name} – {id_}" if display_name else str(id_)
+    html = html.replace("{HEADING}", heading)
 
     doc, tag, text = Doc().tagtext()
     headers = titles if include_group_avg else titles[:-1]
