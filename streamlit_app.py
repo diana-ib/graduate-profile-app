@@ -690,37 +690,6 @@ with st.sidebar:
 
 # ── Main ─────────────────────────────────────────────────────────────────────
 paths = get_paths()
-
-# TEMP self-check (remove after verifying PDFs on Streamlit Cloud): ?pdfcheck=1 renders a
-# card built from FAKE data through the PDF engine and shows page 1 as an image.
-if st.query_params.get("pdfcheck") == "1":
-    from app.pdf_render import html_to_pdf
-
-    rows = "".join(
-        f'<tr class="{"group_start" if i % 2 == 0 else ""}"><td class="text">الهويّة - זהות</td>'
-        f'<td class="text">العطاء بلا مقابل - נתינה ללא תמורה {i}</td><td>4</td><td class="red">2.5</td>'
-        f'<td>3.8</td><td>▲</td><td>3.6</td></tr>'
-        for i in range(14)
-    )
-    head = ("<th></th><th></th><th>التقييم الذاتي הערכה עצמית</th><th>تقييم الطاقم הערכת סגל</th>"
-            "<th>تقييم الزملاء הערכת עמיתים</th><th>مقارنة השוואה</th><th>معدل المجموعة ממוצע הקבוצה</th>")
-    tpl = (ASSETS_DIR / "template.html").read_text(encoding="utf-8")
-    card = (tpl.replace("{DATE}", "01/01/2026").replace("{NAME}", "חניכה לדוגמה").replace("{ID}", "0")
-            .replace("{TABLE_HEAD}", head).replace("{TABLE_BODY}", rows).replace("{LEGEND}", "מקרא לדוגמה"))
-    chk = paths["base"] / "pdfcheck"
-    chk.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(ASSETS_DIR / "logo.png", chk / "logo.png")
-    (chk / "card.html").write_text(card, encoding="utf-8")
-    try:
-        html_to_pdf(chk / "card.html", chk / "card.pdf")
-        st.success(f"PDF engine: {pdf_engine()} · {(chk / 'card.pdf').stat().st_size} bytes")
-        import pypdfium2 as pdfium
-
-        page = pdfium.PdfDocument(str(chk / "card.pdf"))[0]
-        st.image(page.render(scale=1.5).to_pil(), width=700)
-    except Exception as e:
-        st.error(f"PDF check failed: {type(e).__name__}: {e}")
-    st.stop()
 period = st.session_state.period
 period_he = PERIOD_HE.get(period, period)
 is_end = period == "END_OF_YEAR"
