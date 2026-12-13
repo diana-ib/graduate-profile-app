@@ -25,6 +25,37 @@ from pathlib import Path
 import streamlit as st
 import streamlit.components.v1 as components
 
+
+def _reload_stale_app_modules() -> None:
+    """Reload app/*.py when their files are newer than the copies in memory.
+
+    Streamlit Cloud pulls a new commit and reruns this script, but keeps the
+    previously imported app modules — new code would then run against old helpers.
+    """
+    import importlib
+    import sys
+
+    import app as app_pkg
+
+    root = Path(app_pkg.__file__).parent
+    loaded_at = getattr(app_pkg, "LOADED_AT", 0.0)
+    if all(f.stat().st_mtime <= loaded_at for f in root.glob("*.py")):
+        return
+    # dependencies first; a second pass settles any remaining order issues
+    order = [
+        "app.config", "app.file_map", "app.tabular_io", "app.scoring_rules", "app.pdf_render",
+        "app.segel_merge", "app.validator", "app.input_loader", "app.database_builder",
+        "app.nemala_exports", "app.rikuz_builder", "app.report_generator",
+    ]
+    for _ in range(2):
+        for name in order:
+            if name in sys.modules:
+                importlib.reload(sys.modules[name])
+    importlib.reload(app_pkg)
+
+
+_reload_stale_app_modules()
+
 from app.config import (
     ASSETS_DIR,
     DEFAULT_PERIOD,
