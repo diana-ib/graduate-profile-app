@@ -337,7 +337,10 @@ def list_group_dirs(uploads_dir: Path) -> list[Path]:
     root = uploads_dir / GROUPS_DIR
     if not root.exists():
         return []
-    return sorted((d for d in root.iterdir() if d.is_dir()), key=lambda d: d.name)
+    def natural(d: Path):  # "קבוצה 10" after "קבוצה 2"
+        return [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", d.name)]
+
+    return sorted((d for d in root.iterdir() if d.is_dir()), key=natural)
 
 
 def build_database(
