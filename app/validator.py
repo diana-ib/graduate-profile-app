@@ -41,6 +41,15 @@ def load_database_csv(database_path: Path, period: str) -> pd.DataFrame:
     return df
 
 
+def _who(ids_: set[int], names: dict[int, str]) -> str:
+    """«name – ID» for each participant, so a note can be acted on directly."""
+    parts = []
+    for sid in sorted(ids_, key=lambda i: (names.get(i, "") or "~", i)):
+        name = (names.get(sid) or "").strip()
+        parts.append(f"{name} – {sid}" if name else f"ת.ז. {sid}")
+    return " · ".join(parts)
+
+
 def validate_inputs(uploads_dir: Path) -> dict[str, Any]:
     """Validate uploaded files before database build."""
     issues: list[str] = []
@@ -107,11 +116,13 @@ def validate_database(
     extra_students = students_in_db - students_in_ids
 
     if missing_scores:
-        warnings.append(f"{len(missing_scores)} חניכים ב-ids.xlsx ללא ציונים במאגר")
+        warnings.append(
+            f"{len(missing_scores)} חניכים ב-ids.xlsx ללא ציונים במאגר: {_who(missing_scores, ids)}"
+        )
     if extra_students:
         warnings.append(
             f"{len(extra_students)} חניכים בקבצי נמלה אינם ב-ids.xlsx — "
-            "דולגו ולא יופקו להם כרטיסים"
+            f"דולגו ולא יופקו להם כרטיסים: {_who(extra_students, ids)}"
         )
 
     questions_in_db = {_normalize_question(q) for q in df["question"].astype(str)}
@@ -119,15 +130,15 @@ def validate_database(
     if unknown_questions:
         warnings.append(f"{len(unknown_questions)} שאלות במאגר שאינן ב-vars.txt")
 
-    missing_by_type: dict[str, int] = {TYPE_ATZMIT: 0, TYPE_SEGEL: 0, TYPE_AMITIM: 0}
+    missing_by_type: dict[str, set[int]] = {TYPE_ATZMIT: set(), TYPE_SEGEL: set(), TYPE_AMITIM: set()}
     for sid in students_in_ids:
         sub = df[df["id"] == sid]
         for vtype in (TYPE_ATZMIT, TYPE_SEGEL, TYPE_AMITIM):
             if sub[sub["type"] == vtype].empty:
-                missing_by_type[vtype] += 1
-    for vtype, count in missing_by_type.items():
-        if count:
-            warnings.append(f"{count} חניכים ללא ציוני {vtype}")
+                missing_by_type[vtype].add(sid)
+    for vtype, who in missing_by_type.items():
+        if who:
+            warnings.append(f"{len(who)} חניכים ללא ציוני {vtype}: {_who(who, ids)}")
 
     return {
         "blocking": len(issues) > 0,
