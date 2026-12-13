@@ -314,27 +314,66 @@ class DatabaseBuilder:
         return result
 
 
+GROUPS_DIR = "groups"  # uploads/groups/<group>/{atzmit,segel,amitim}.xlsx
+
+
+def _unique_columns(df: pd.DataFrame) -> pd.DataFrame:
+    """Number repeated column labels (two raters with the same name) so tables can be stacked."""
+    seen: dict = {}
+    cols = []
+    for c in df.columns:
+        n = seen.get(c, 0)
+        seen[c] = n + 1
+        if n:
+            c = (*c[:-1], f"{c[-1]} ({n + 1})") if isinstance(c, tuple) else f"{c} ({n + 1})"
+        cols.append(c)
+    out = df.copy()
+    out.columns = pd.MultiIndex.from_tuples(cols) if isinstance(df.columns, pd.MultiIndex) else cols
+    return out
+
+
+def list_group_dirs(uploads_dir: Path) -> list[Path]:
+    """Group folders of a multi-group program, in name order."""
+    root = uploads_dir / GROUPS_DIR
+    if not root.exists():
+        return []
+    return sorted((d for d in root.iterdir() if d.is_dir()), key=lambda d: d.name)
+
+
 def build_database(
     uploads_dir: Path,
     data_dir: Path,
     period: str = "START_OF_YEAR",
     include_peers: bool = True,
+    group_dirs: Optional[list[Path]] = None,
 ) -> dict:
-    """Build database and auxiliary files; return summary metadata."""
+    """Build database and auxiliary files; return summary metadata.
+
+    With group_dirs, each group's self/staff/peer files are read on their own
+    (their columns differ per group) and the results are combined into one
+    program-level database. ids and var_names are shared by all groups.
+    """
     var_names_path = resolve_input_file(uploads_dir, "var_names")
     if var_names_path is None:
         raise FileNotFoundError("חסר קובץ var_names.xlsx")
     builder = DatabaseBuilder(var_names_path)
 
-    atzmit_path = uploads_dir / "atzmit.xlsx"
-    segel_path = uploads_dir / "segel.xlsx"
-    amitim_path = uploads_dir / "amitim.xlsx"
-
-    df = builder.build_all(
-        atzmit_path=atzmit_path,
-        segel_path=segel_path,
-        amitim_path=amitim_path if include_peers and amitim_path.exists() else None,
-        period=period,
+    sets = (
+        [(g / "atzmit.xlsx", g / "segel.xlsx", g / "amitim.xlsx") for g in group_dirs]
+        if group_dirs
+        else [(uploads_dir / "atzmit.xlsx", uploads_dir / "segel.xlsx", uploads_dir / "amitim.xlsx")]
+    )
+    df = pd.concat(
+        [
+            builder.build_all(
+                atzmit_path=a,
+                segel_path=s,
+                amitim_path=m if include_peers and m.exists() else None,
+                period=period,
+            )
+            for a, s, m in sets
+        ],
+        ignore_index=True,
     )
 
     ids_path = resolve_input_file(uploads_dir, "ids")
@@ -350,16 +389,27 @@ def build_database(
             )
             df = df.loc[keep].drop(columns=["_id_num"])
 
-    segel_df = builder.read_segel(segel_path)
-    if roster and not segel_df.empty:
-        segel_df = segel_df.copy()
-        segel_df["_id_num"] = pd.to_numeric(segel_df["id"], errors="coerce")
-        keep = segel_df["_id_num"].apply(
-            lambda v: False if pd.isna(v) else bool(expand_id_set([int(v)]) & roster)
-        )
-        segel_df = segel_df.loc[keep].drop(columns=["_id_num"])
-    table_df = builder.get_table_file(segel_path, segel_df)
-    segel_scores_df = builder.get_segel_scores_file(segel_path)
+    tables, score_tables = [], []
+    for _a, segel_path, _m in sets:
+        segel_df = builder.read_segel(segel_path)
+        if roster and not segel_df.empty:
+            segel_df = segel_df.copy()
+            segel_df["_id_num"] = pd.to_numeric(segel_df["id"], errors="coerce")
+            keep = segel_df["_id_num"].apply(
+                lambda v: False if pd.isna(v) else bool(expand_id_set([int(v)]) & roster)
+            )
+            segel_df = segel_df.loc[keep].drop(columns=["_id_num"])
+        tables.append(builder.get_table_file(segel_path, segel_df))
+        score_tables.append(builder.get_segel_scores_file(segel_path))
+    table_df = pd.concat(tables) if len(tables) > 1 else tables[0]
+    # Different groups have different staff raters: keep every rater column.
+    if len(score_tables) > 1:
+        segel_scores_df = pd.concat([_unique_columns(t) for t in score_tables], sort=False)
+    else:
+        segel_scores_df = score_tables[0]
+    if len(tables) > 1:
+        ordered = [q for q in builder.var_names if q in table_df.columns]
+        table_df = table_df[ordered + [c for c in table_df.columns if c not in ordered]]
     if roster and not segel_scores_df.empty:
         level0 = segel_scores_df.index.get_level_values(0)
         mask = []

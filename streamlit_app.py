@@ -33,7 +33,7 @@ from app.config import (
     ensure_run_dirs,
     new_run_id,
 )
-from app.database_builder import build_database
+from app.database_builder import GROUPS_DIR, build_database, list_group_dirs
 from app.file_map import (
     INPUT_DISPLAY_ORDER,
     INPUT_FILE_HELP,
@@ -84,6 +84,7 @@ DEFAULTS = {
     "run_id": None,
     "period": DEFAULT_PERIOD,
     "include_peers": True,
+    "multi_group": False,
     "workflow_mode": "full",
     "selected_program_label": "חממה",
     "selected_year": "2025",
@@ -299,6 +300,84 @@ def clear_segel(uploads: Path) -> None:
     (uploads / "segel.xlsx").unlink(missing_ok=True)
 
 
+# ── Multi-group programs ─────────────────────────────────────────────────────
+# One ids + var_names for the whole program (uploads/), and per group its own
+# self / staff / peer files in uploads/groups/<group>/. Outputs are program-wide.
+GROUP_FILES = [
+    ("atzmit.xlsx", "הערכה עצמית"),
+    ("segel.xlsx", "הערכת סגל"),
+    ("amitim.xlsx", "הערכת עמיתים"),
+]
+
+
+def groups_root(uploads: Path) -> Path:
+    return uploads / GROUPS_DIR
+
+
+def group_missing(gdir: Path, include_peers: bool) -> list[str]:
+    need = ["atzmit.xlsx", "segel.xlsx"] + (["amitim.xlsx"] if include_peers else [])
+    return [lbl for f, lbl in GROUP_FILES if f in need and not (gdir / f).exists()]
+
+
+def group_segel_sources(uploads: Path) -> list[Path]:
+    return [g / "segel.xlsx" for g in list_group_dirs(uploads) if (g / "segel.xlsx").exists()]
+
+
+def render_groups_panel(uploads: Path, include_peers: bool) -> None:
+    """One box per group with its own self / staff / peer uploads."""
+    root = groups_root(uploads)
+    epoch = st.session_state.nemala_upload_epoch
+    done = set(st.session_state.processed_uploads)
+    groups = list_group_dirs(uploads)
+    st.markdown(f"##### קבוצות ({len(groups)})")
+    if not groups:
+        st.caption("עדיין אין קבוצות. הוסיפי קבוצה ואז העלי לה את שלושת קובצי ההערכה.")
+    for g in groups:
+        with st.container(border=True):
+            h1, h2 = st.columns([5, 1])
+            title_slot = h1.empty()  # filled after the uploads below are saved
+            if h2.button("מחק", key=f"del_group_{g.name}", icon=":material/delete:", width="stretch"):
+                shutil.rmtree(g, ignore_errors=True)
+                st.rerun()
+            cols = st.columns(3)
+            for col, (fname, label) in zip(cols, GROUP_FILES):
+                with col:
+                    optional = fname == "amitim.xlsx" and not include_peers
+                    have = (g / fname).exists()
+                    up = st.file_uploader(
+                        label + (" (רשות)" if optional else ""),
+                        type=["xlsx", "xls", "csv"],
+                        key=f"g_{g.name}_{fname}_{epoch}",
+                    )
+                    if up is not None and up.file_id not in done:
+                        try:
+                            save_uploaded_input(up, g / fname)
+                            done.add(up.file_id)
+                            st.session_state.processed_uploads = list(done)
+                            have = True
+                            st.toast(f"{g.name}: נשמר {label}", icon=":material/check_circle:")
+                        except Exception as e:
+                            st.error(f"לא הצלחתי לשמור את {up.name}: {e}")
+                    st.caption("✓ נשמר" if have else ("לא נדרש" if optional else "חסר"))
+            miss = group_missing(g, include_peers)
+            title_slot.markdown(
+                f"**{esc(g.name)}** · "
+                + (":green[:material/check_circle: מוכנה]" if not miss else ":orange[חסר: " + ", ".join(miss) + "]")
+            )
+    a1, a2 = st.columns([3, 1], vertical_alignment="bottom")
+    new_name = a1.text_input("שם קבוצה חדשה", placeholder="למשל: אסיל", key=f"new_group_{epoch}")
+    if a2.button("הוסף קבוצה", icon=":material/group_add:", width="stretch"):
+        name = safe_stem((new_name or "").strip() + ".x").strip()
+        if not (new_name or "").strip():
+            st.toast("כתבי שם לקבוצה", icon=":material/edit:")
+        elif (root / name).exists():
+            st.toast(f"כבר יש קבוצה בשם {name}", icon=":material/info:")
+        else:
+            (root / name).mkdir(parents=True, exist_ok=True)
+            st.session_state.nemala_upload_epoch += 1
+            st.rerun()
+
+
 def install_fixed_group_files(sources: list[Path], fixed_paths: list[Path], dest_dir: Path) -> None:
     """Replace Nemala files with the auto-fixed copies, keeping original names."""
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -362,7 +441,7 @@ def save_uploaded_input(uploaded, dest_xlsx: Path) -> str:
     return "Excel"
 
 
-def process_card_uploads(uploaded_files, paths: dict) -> None:
+def process_card_uploads(uploaded_files, paths: dict, multi_group: bool = False) -> None:
     """Save each newly uploaded file once (tracked by file_id)."""
     done = set(st.session_state.processed_uploads)
     segel_changed = False
@@ -373,6 +452,10 @@ def process_card_uploads(uploaded_files, paths: dict) -> None:
         internal = resolve_upload_name(uf.name)
         if not internal or internal == "logo.png":
             st.toast(f"לא זוהה קובץ: {uf.name} — דילגתי", icon=":material/help:")
+            continue
+        if multi_group and internal in {f for f, _ in GROUP_FILES}:
+            st.toast(f"{uf.name}: בתוכנית עם קבוצות מעלים קובצי הערכה בתוך הקבוצה — דילגתי",
+                     icon=":material/group:")
             continue
         try:
             if internal == "segel.xlsx":
@@ -413,12 +496,19 @@ def load_inputs_from(src: Path, paths: dict) -> list[str]:
         clear_segel(uploads)
         shutil.copy2(src / "segel.xlsx", uploads / "segel.xlsx")
         copied.append("segel.xlsx")
+    src_groups = src / GROUPS_DIR
+    if src_groups.exists() and any(src_groups.iterdir()):
+        shutil.rmtree(groups_root(uploads), ignore_errors=True)
+        shutil.copytree(src_groups, groups_root(uploads))
+        copied += [f"{g.name}/{f.name}" for g in list_group_dirs(uploads) for f in g.glob("*.xlsx")]
+        st.session_state["_set_multi_group"] = True
     if not copied:
         raise FileNotFoundError(str(src))
     return copied
 
 
-def save_program_snapshot(slug: str, label: str, year: str, uploads: Path, data: Path) -> Path:
+def save_program_snapshot(slug: str, label: str, year: str, uploads: Path, data: Path,
+                          multi_group: bool = False) -> Path:
     """Save this run's inputs into programs/<slug>/<year>/ for reuse next time."""
     dest = program_dir(slug, year)
     dest.mkdir(parents=True, exist_ok=True)
@@ -430,7 +520,12 @@ def save_program_snapshot(slug: str, label: str, year: str, uploads: Path, data:
     if (data / "database.xlsx").exists():
         shutil.copy2(data / "database.xlsx", dest / "database.xlsx")
         copied.append("database.xlsx")
-    meta = {"slug": slug, "label": label, "year": year, "files": copied}
+    shutil.rmtree(dest / GROUPS_DIR, ignore_errors=True)
+    groups = list_group_dirs(uploads) if multi_group else []
+    if groups:
+        shutil.copytree(groups_root(uploads), dest / GROUPS_DIR)
+    meta = {"slug": slug, "label": label, "year": year, "files": copied,
+            "groups": [g.name for g in groups]}
     (dest / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     catalog = [p for p in list_programs() if not (p.get("slug") == slug and p.get("year") == year)]
     catalog.append(meta)
@@ -439,14 +534,23 @@ def save_program_snapshot(slug: str, label: str, year: str, uploads: Path, data:
 
 
 # ── Pipeline ─────────────────────────────────────────────────────────────────
-def build_delivery_zip(*, program_label, year, period, uploads_dir, data_dir, output_dir) -> tuple[bytes, str]:
+def build_delivery_zip(*, program_label, year, period, uploads_dir, data_dir, output_dir,
+                       multi_group: bool = False) -> tuple[bytes, str]:
     root_name = f"{program_label}_{year}_{period}".replace(" ", "_")
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        group_dirs = list_group_dirs(uploads_dir) if multi_group else []
+        hebrew = {i: h for i, _l, h, _r in INPUT_DISPLAY_ORDER}
         for internal, _label, hebrew_name, _req in INPUT_DISPLAY_ORDER:
+            if group_dirs and internal in {f for f, _ in GROUP_FILES}:
+                continue
             src = uploads_dir / internal
             if src.exists():
                 zf.write(src, f"{root_name}/01_input/{hebrew_name}")
+        for g in group_dirs:
+            for f, _lbl in GROUP_FILES:
+                if (g / f).exists():
+                    zf.write(g / f, f"{root_name}/01_input/{g.name}/{hebrew[f]}")
         for fname in ("database.xlsx", "table.xlsx", "segel-scores.xlsx", "ריכוז_ציונים.xlsx"):
             src = data_dir / fname
             if src.exists():
@@ -468,7 +572,7 @@ def build_delivery_zip(*, program_label, year, period, uploads_dir, data_dir, ou
         readme = (
             f"פרופיל הבוגר — {program_label} — {year} — {period}\n\n"
             "מבנה ה-ZIP:\n\n"
-            "01_input/     = הקבצים שהעלית\n"
+            "01_input/     = הקבצים שהעלית (בתוכנית עם קבוצות: תת-תיקייה לכל קבוצה)\n"
             "02_data/      = database, table, segel-scores, ריכוז_ציונים\n"
             "03_reports-segel/     = כרטיסים לצוות\n"
             "04_reports-students/  = כרטיסים לחניכים\n"
@@ -478,16 +582,28 @@ def build_delivery_zip(*, program_label, year, period, uploads_dir, data_dir, ou
     return buf.getvalue(), f"{root_name}.zip"
 
 
-def run_full_pipeline(paths, program_label, year, period, include_peers, gen_pdf, step, on_progress) -> dict:
+def run_full_pipeline(paths, program_label, year, period, include_peers, gen_pdf, step, on_progress,
+                      multi_group: bool = False) -> dict:
     uploads, data, output = paths["uploads"], paths["data"], paths["output"]
 
     if output.exists():
         shutil.rmtree(output)
     output.mkdir(parents=True, exist_ok=True)
 
-    step("מכין את קבצי הסגל")
-    sources = segel_sources(uploads)
-    rebuild_segel(uploads)
+    group_dirs = list_group_dirs(uploads) if multi_group else []
+    if multi_group:
+        if not group_dirs:
+            raise FileNotFoundError("לא הוגדרו קבוצות")
+        for g in group_dirs:
+            miss = group_missing(g, include_peers)
+            if miss:
+                raise FileNotFoundError(f"בקבוצה «{g.name}» חסר: " + ", ".join(miss))
+        step(f"{len(group_dirs)} קבוצות: " + " · ".join(g.name for g in group_dirs))
+        sources = group_segel_sources(uploads)
+    else:
+        step("מכין את קבצי הסגל")
+        sources = segel_sources(uploads)
+        rebuild_segel(uploads)
 
     ids_path = resolve_input_file(uploads, "ids")
     var_names_path = resolve_input_file(uploads, "var_names")
@@ -504,14 +620,17 @@ def run_full_pipeline(paths, program_label, year, period, include_peers, gen_pdf
             nemala_paths=sources, ids_path=ids_path, output_dir=output / "end-year"
         )
 
-    has_surveys = (uploads / "atzmit.xlsx").exists() and (uploads / "segel.xlsx").exists()
+    has_surveys = bool(group_dirs) or (
+        (uploads / "atzmit.xlsx").exists() and (uploads / "segel.xlsx").exists()
+    )
     if has_surveys:
-        step("בונה מאגר ציונים מהשאלונים")
+        step("בונה מאגר ציונים מהשאלונים" + (" של כל הקבוצות" if group_dirs else ""))
         summary = build_database(
             uploads_dir=uploads,
             data_dir=data,
             period=period,
-            include_peers=include_peers and (uploads / "amitim.xlsx").exists(),
+            include_peers=include_peers and (bool(group_dirs) or (uploads / "amitim.xlsx").exists()),
+            group_dirs=group_dirs or None,
         )
     elif resolve_input_file(data, "database"):
         summary = {"row_count": None, "student_count": None, "type_counts": {}}
@@ -568,10 +687,12 @@ def run_full_pipeline(paths, program_label, year, period, include_peers, gen_pdf
     )
 
     step("שומר ואורז ZIP")
-    save_program_snapshot(slugify(program_label), program_label, year, uploads, data)
+    save_program_snapshot(slugify(program_label), program_label, year, uploads, data,
+                          multi_group=bool(group_dirs))
     zip_bytes, zip_name = build_delivery_zip(
         program_label=program_label, year=year, period=period,
         uploads_dir=uploads, data_dir=data, output_dir=output,
+        multi_group=bool(group_dirs),
     )
     return {
         "build": summary,
@@ -668,6 +789,14 @@ with st.sidebar:
         st.session_state.include_peers = st.toggle(
             "כלול הערכת עמיתים", value=st.session_state.include_peers
         )
+        if st.session_state.pop("_set_multi_group", False):
+            st.session_state.multi_group = True
+        st.session_state.multi_group = st.toggle(
+            "תוכנית עם כמה קבוצות", value=st.session_state.multi_group,
+            help="רשימת חניכים ושמות שאלות אחד לכל התוכנית, "
+                 "וקבצי הערכה עצמית / סגל / עמיתים נפרדים לכל קבוצה. "
+                 "הפלט מאוחד: כל הכרטיסים וריכוז ציונים אחד לכל התוכנית.",
+        )
 
     if program_label:
         st.session_state.selected_program_label = program_label
@@ -694,6 +823,7 @@ period = st.session_state.period
 period_he = PERIOD_HE.get(period, period)
 is_end = period == "END_OF_YEAR"
 include_peers = st.session_state.include_peers
+multi_group = st.session_state.multi_group
 
 st.markdown(
     f"""
@@ -863,8 +993,13 @@ with card1:
     with st.container(key="card_files"):
         section_header(
             "1", "קבצי הקלט",
-            "גררי את כל הקבצים יחד — Excel או CSV, בשמות בעברית או באנגלית. "
-            "אפשר כמה קבצי הערכת סגל מנמלה (למשל קובץ לכל קבוצה)."
+            (
+                "תוכנית עם קבוצות: כאן מעלים את הקבצים המשותפים — רשימת חניכים (ids) ושמות שאלות "
+                "(var_names) לכל התוכנית. את קובצי ההערכה מעלים למטה, בנפרד לכל קבוצה."
+                if multi_group else
+                "גררי את כל הקבצים יחד — Excel או CSV, בשמות בעברית או באנגלית. "
+                "אפשר כמה קבצי הערכת סגל מנמלה של אותו שאלון. לכמה קבוצות — הפעילי «תוכנית עם כמה קבוצות» בסרגל הצד."
+            )
             + (" לסוף שנה אפשר להוסיף גם «ריכוז תחילת שנה.xlsx» לחישוב הפרש." if is_end else ""),
         )
         uploaded_files = st.file_uploader(
@@ -874,7 +1009,7 @@ with card1:
             key=f"multi_upload_{st.session_state.nemala_upload_epoch}",
             label_visibility="collapsed",
         )
-        process_card_uploads(uploaded_files, paths)
+        process_card_uploads(uploaded_files, paths, multi_group=multi_group)
 
         slug = slugify(program_label)
         snap = program_dir(slug, year)
@@ -904,9 +1039,11 @@ with card1:
                     flash("error", f"הטעינה נכשלה: {e}")
                 st.rerun()
 
-        sources = segel_sources(uploads)
+        sources = group_segel_sources(uploads) if multi_group else segel_sources(uploads)
         tiles = []
         for internal, label, heb, _req in INPUT_DISPLAY_ORDER:
+            if multi_group and internal in {f for f, _ in GROUP_FILES}:
+                continue
             req = internal in required
             exists = (uploads / internal).exists()
             fn = heb
@@ -921,6 +1058,8 @@ with card1:
             tiles.append({"name": "ריכוז תחילת שנה", "fn": "ריכוז תחילת שנה.xlsx",
                           "state": "ok" if ok else "opt", "badge": "מוכן" if ok else "רשות"})
         file_tiles(tiles)
+        if multi_group:
+            render_groups_panel(uploads, include_peers)
 
         with st.expander("מה כל קובץ, ומה מקבלים ב-ZIP", icon=":material/info:"):
             c1, c2 = st.columns(2)
@@ -941,13 +1080,30 @@ with card1:
 
         if is_end:
             def _fix_segel(srcs, fixed):
+                if multi_group:
+                    # each group's staff file is fixed in place (all are named segel.xlsx)
+                    for src, fx in zip(srcs, fixed):
+                        if fx.exists():
+                            shutil.copy2(fx, src)
+                    return
                 install_fixed_group_files(srcs, fixed, segel_dir(uploads))
                 rebuild_segel(uploads)
 
             render_orphan_fix_panel(sources, uploads / "nemala_fixed", _fix_segel)
 
-missing = [lbl for internal, lbl, _h, _r in INPUT_DISPLAY_ORDER
-           if internal in required and not (uploads / internal).exists()]
+if multi_group:
+    missing = [lbl for internal, lbl, _h, _r in INPUT_DISPLAY_ORDER
+               if internal in {"ids.xlsx", "var_names.xlsx"} and not (uploads / internal).exists()]
+    _groups = list_group_dirs(uploads)
+    if not _groups:
+        missing.append("קבוצה אחת לפחות")
+    for _g in _groups:
+        _m = group_missing(_g, include_peers)
+        if _m:
+            missing.append(f"{_g.name}: " + ", ".join(_m))
+else:
+    missing = [lbl for internal, lbl, _h, _r in INPUT_DISPLAY_ORDER
+               if internal in required and not (uploads / internal).exists()]
 ready = not missing
 has_result = bool(st.session_state.last_package_bytes)
 
@@ -976,6 +1132,7 @@ with card2:
                 result = run_full_pipeline(
                     paths, program_label, year, period, include_peers,
                     gen_pdf and wkhtml is not None, step, on_progress,
+                    multi_group=multi_group,
                 )
             except Exception as e:
                 status.update(label="ההפקה נכשלה", state="error", expanded=True)
