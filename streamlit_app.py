@@ -346,8 +346,8 @@ def groups_root(uploads: Path) -> Path:
     return uploads / GROUPS_DIR
 
 
-def group_missing(gdir: Path, include_peers: bool) -> list[str]:
-    need = ["atzmit.xlsx", "segel.xlsx"] + (["amitim.xlsx"] if include_peers else [])
+def group_missing(gdir: Path) -> list[str]:
+    need = ["atzmit.xlsx", "segel.xlsx"]  # the peer file is always optional
     return [lbl for f, lbl in GROUP_FILES if f in need and not (gdir / f).exists()]
 
 
@@ -370,7 +370,7 @@ def next_group_name(uploads: Path) -> str:
     return f"קבוצה {n}"
 
 
-def render_groups_panel(uploads: Path, include_peers: bool) -> None:
+def render_groups_panel(uploads: Path) -> None:
     """One box per group with its own self / staff / peer uploads."""
     root = groups_root(uploads)
     epoch = st.session_state.nemala_upload_epoch
@@ -379,7 +379,7 @@ def render_groups_panel(uploads: Path, include_peers: bool) -> None:
     if groups:
         st.markdown(f"##### קבוצות נוספות ({len(groups)})")
         st.caption(
-            f"הקבצים שלמעלה הם של {FIRST_GROUP}. לכל קבוצה נוספת מעלים רק את שלושת קובצי ההערכה — "
+            f"הקבצים שלמעלה הם של {FIRST_GROUP}. לכל קבוצה נוספת מעלים הערכה עצמית והערכת סגל, ואפשר גם הערכת עמיתים (רשות) — "
             "רשימת החניכים ושמות השאלות משותפים לכל הקבוצות."
         )
     for g in groups:
@@ -392,7 +392,7 @@ def render_groups_panel(uploads: Path, include_peers: bool) -> None:
             cols = st.columns(3)
             for col, (fname, label) in zip(cols, GROUP_FILES):
                 with col:
-                    optional = fname == "amitim.xlsx" and not include_peers
+                    optional = fname == "amitim.xlsx"
                     have = (g / fname).exists()
                     up = st.file_uploader(
                         label + (" (רשות)" if optional else ""),
@@ -408,8 +408,8 @@ def render_groups_panel(uploads: Path, include_peers: bool) -> None:
                             st.toast(f"{g.name}: נשמר {label}", icon=":material/check_circle:")
                         except Exception as e:
                             st.error(f"לא הצלחתי לשמור את {up.name}: {e}")
-                    st.caption("✓ נשמר" if have else ("לא נדרש" if optional else "חסר"))
-            miss = group_missing(g, include_peers)
+                    st.caption("✓ נשמר" if have else ("לא הועלה — לא חובה" if optional else "חסר"))
+            miss = group_missing(g)
             title_slot.markdown(
                 f"**{esc(g.name)}** · "
                 + (":green[:material/check_circle: מוכנה]" if not miss else ":orange[חסר: " + ", ".join(miss) + "]")
@@ -540,6 +540,9 @@ def load_inputs_from(src: Path, paths: dict) -> list[str]:
         if (src / fname).exists():
             shutil.copy2(src / fname, uploads / fname)
             copied.append(fname)
+        elif fname == "amitim.xlsx":
+            # optional: don't mix in a peer file left from other inputs
+            (uploads / fname).unlink(missing_ok=True)
     if (src / "segel.xlsx").exists():
         clear_segel(uploads)
         shutil.copy2(src / "segel.xlsx", uploads / "segel.xlsx")
@@ -564,6 +567,8 @@ def save_program_snapshot(slug: str, label: str, year: str, uploads: Path, data:
         if (uploads / name).exists():
             shutil.copy2(uploads / name, dest / name)
             copied.append(name)
+        elif name == "amitim.xlsx":
+            (dest / name).unlink(missing_ok=True)  # this run had no peer file
     if (data / "database.xlsx").exists():
         shutil.copy2(data / "database.xlsx", dest / "database.xlsx")
         copied.append("database.xlsx")
@@ -639,7 +644,7 @@ def run_full_pipeline(paths, program_label, year, period, include_peers, gen_pdf
     rebuild_segel(uploads)
     extra_groups = list_group_dirs(uploads)
     for g in extra_groups:
-        miss = group_missing(g, include_peers)
+        miss = group_missing(g)
         if miss:
             raise FileNotFoundError(f"בקבוצה «{g.name}» חסר: " + ", ".join(miss))
     # group 1 = the files in uploads/ itself; added groups follow
@@ -670,7 +675,7 @@ def run_full_pipeline(paths, program_label, year, period, include_peers, gen_pdf
             uploads_dir=uploads,
             data_dir=data,
             period=period,
-            include_peers=include_peers and (uploads / "amitim.xlsx").exists(),
+            include_peers=include_peers,  # each group's peer file is used if it was uploaded
             group_dirs=group_dirs or None,
         )
     elif resolve_input_file(data, "database"):
@@ -1009,7 +1014,7 @@ if rikuz_mode:
 # ═══════════════════════════════ Cards mode ══════════════════════════════════
 uploads, data, output = paths["uploads"], paths["data"], paths["output"]
 
-required = {"ids.xlsx", "var_names.xlsx", "atzmit.xlsx", "segel.xlsx"} | ({"amitim.xlsx"} if include_peers else set())
+required = {"ids.xlsx", "var_names.xlsx", "atzmit.xlsx", "segel.xlsx"}  # peers are optional
 
 # Card 1 is rendered first so uploads are saved before readiness is computed.
 card1 = st.container()
@@ -1025,7 +1030,7 @@ with card1:
             "1", "קבצי הקלט",
             "גררי את כל הקבצים יחד — Excel או CSV, בשמות בעברית או באנגלית. "
             "בתוכנית עם כמה קבוצות: כאן מעלים את קבוצה 1, ולכל קבוצה נוספת לוחצים «הוסף קבוצה» למטה "
-            "ומעלים לה רק את שלושת קובצי ההערכה."
+            "ומעלים לה רק את קובצי ההערכה. קובץ הערכת עמיתים הוא רשות — אפשר להפיק כרטיסים בלעדיו."
             + (" לסוף שנה אפשר להוסיף גם «ריכוז תחילת שנה.xlsx» לחישוב הפרש." if is_end else ""),
         )
         uploaded_files = st.file_uploader(
@@ -1071,7 +1076,7 @@ with card1:
             req = internal in required
             exists = (uploads / internal).exists()
             fn = heb
-            badge = "מוכן" if exists else ("חסר" if req else "לא נדרש")
+            badge = "מוכן" if exists else ("חסר" if req else "רשות")
             if internal == "segel.xlsx" and len(sources) > 1:
                 fn = " + ".join(p.name for p in sources)
                 badge = f"{len(sources)} קבצים"
@@ -1082,7 +1087,7 @@ with card1:
             tiles.append({"name": "ריכוז תחילת שנה", "fn": "ריכוז תחילת שנה.xlsx",
                           "state": "ok" if ok else "opt", "badge": "מוכן" if ok else "רשות"})
         file_tiles(tiles)
-        render_groups_panel(uploads, include_peers)
+        render_groups_panel(uploads)
         sources = all_segel_sources(uploads)
 
         with st.expander("מה כל קובץ, ומה מקבלים ב-ZIP", icon=":material/info:"):
@@ -1116,7 +1121,7 @@ with card1:
 missing = [lbl for internal, lbl, _h, _r in INPUT_DISPLAY_ORDER
            if internal in required and not (uploads / internal).exists()]
 for _g in list_group_dirs(uploads):
-    _m = group_missing(_g, include_peers)
+    _m = group_missing(_g)
     if _m:
         missing.append(f"{_g.name}: " + ", ".join(_m))
 ready = not missing

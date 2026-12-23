@@ -137,7 +137,10 @@ def validate_database(
             if sub[sub["type"] == vtype].empty:
                 missing_by_type[vtype].add(sid)
     for vtype, who in missing_by_type.items():
-        if who:
+        if vtype == TYPE_AMITIM and who == students_in_ids:
+            # the peer file is optional: one line instead of listing everybody
+            warnings.append("אין ציוני עמיתים — עמודת העמיתים בכרטיסים תישאר ריקה")
+        elif who:
             warnings.append(f"{len(who)} חניכים ללא ציוני {vtype}: {_who(who, ids)}")
 
     return {
