@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Optional
 
@@ -43,9 +45,101 @@ DOMAIN_HEADERS = [
     "ציון פוטנציאל  (מחושב לפי המשקולות)",
 ]
 
-# Excel columns C..P = questions 1..14 (1-based col index 3..16)
+# Hebrew names of the 14 profile questions, in QUESTION_WEIGHTS order
+QUESTION_NAMES = [
+    "רצון להוביל ולהשפיע",
+    "יוזמה ועשיית שינוי",
+    "נתינה ללא תמורה",
+    "קבלת האחר ואמונה בשותפות עמו",
+    "שאיפה למצוינות",
+    "אמינות, אחריות ומחויבות",
+    "בתהליך גיבוש הזהות במעגלי השייכות השונים",
+    "מחויבות לארגון כוכבי המדבר ולמשימתו",
+    "תכנון וביצוע להשגת המטרות",
+    "יכולת להניע ולבנות שיתופי פעולה",
+    "גיבוש מסר והעברתו בצורה אפקטיבית",
+    "חוסן נפשי, אומץ ונחישות",
+    "בטחון עצמי ועצמאות",
+    "רצון ללמוד ולהתפתח",
+]
+# Question numbers (0-based) of each of the first five DOMAIN_HEADERS
+_DOMAIN_QUESTIONS = [range(0, 2), range(2, 6), range(6, 8), range(8, 9), range(9, 14)]
+# School grades 9-10 are not asked about initiative, identity, commitment and resilience
+SCHOOL_9_10_QUESTIONS = [0, 2, 3, 4, 5, 8, 9, 10, 12, 13]
+
+# Excel columns from C on = the questions; the summary columns follow them
 _Q_FIRST_COL = 3  # C
-_DOMAIN_FIRST_COL = 17  # Q
+
+
+@dataclass
+class RikuzLayout:
+    """Which questions a rikuz has, and the weights and summary columns that follow."""
+
+    weights: list[float]
+    domains: list[tuple[str, int, int]]  # header, first and last question (0-based)
+    questions: list[str]
+    unweighted: list[str] = field(default_factory=list)  # in VAR, but not a profile question
+
+    @property
+    def domain_col(self) -> int:
+        return _Q_FIRST_COL + len(self.weights)
+
+    @property
+    def potential_col(self) -> int:
+        return self.domain_col + len(self.domains)
+
+    def last_col(self, include_start_diff: bool) -> int:
+        return self.potential_col + (2 if include_start_diff else 0)
+
+
+def _question_number(label: str) -> Optional[int]:
+    """Which of the 14 profile questions this is; tolerant to spacing and small spelling changes."""
+    heb = re.sub(r"[^א-ת]", "", _hebrew_tail(str(label)))
+    if not heb:
+        return None
+    best = max(
+        range(len(QUESTION_NAMES)),
+        key=lambda i: SequenceMatcher(None, heb, re.sub(r"[^א-ת]", "", QUESTION_NAMES[i])).ratio(),
+    )
+    ratio = SequenceMatcher(None, heb, re.sub(r"[^א-ת]", "", QUESTION_NAMES[best])).ratio()
+    return best if ratio >= 0.88 else None
+
+
+def rikuz_layout(questions: list[str], school_9_10: bool = False) -> RikuzLayout:
+    """Layout for the VAR file's questions.
+
+    With all 14 questions this is the regular rikuz. With fewer, or for school
+    grades 9-10, every question keeps its own weight and the summary columns are
+    built only from the questions that are there.
+    """
+    numbers = [_question_number(q) for q in questions]
+    found = {n for n in numbers if n is not None}
+    moved = any(n is not None and n != i for i, n in enumerate(numbers))
+    partial = len(found) < len(QUESTION_WEIGHTS) and (len(questions) < len(QUESTION_WEIGHTS) or moved)
+    if not found or not (partial or school_9_10):
+        qs = list(questions[: len(QUESTION_WEIGHTS)])
+        qs += [f"שאלה {i + 1}" for i in range(len(qs), len(QUESTION_WEIGHTS))]
+        return RikuzLayout(
+            weights=list(QUESTION_WEIGHTS),
+            domains=[(h, r[0], r[-1]) for h, r in zip(DOMAIN_HEADERS, _DOMAIN_QUESTIONS)],
+            questions=qs,
+        )
+    by_number: dict[int, str] = {}
+    for n, q in zip(numbers, questions):
+        if n is not None and (not school_9_10 or n in SCHOOL_9_10_QUESTIONS):
+            by_number.setdefault(n, q)
+    order = sorted(by_number)
+    domains = []
+    for header, members in zip(DOMAIN_HEADERS, _DOMAIN_QUESTIONS):
+        at = [i for i, n in enumerate(order) if n in members]
+        if at:
+            domains.append((header, at[0], at[-1]))
+    return RikuzLayout(
+        weights=[QUESTION_WEIGHTS[n] for n in order],
+        domains=domains,
+        questions=[by_number[n] for n in order],
+        unweighted=[q for n, q in zip(numbers, questions) if n is None],
+    )
 
 # Rikuz summary columns only: above the column average by 0.5 = green, below by 0.5 = pink
 _GREEN_FILL = PatternFill(start_color="C6EFCE", end_color="C6EFCE", fill_type="solid")
@@ -62,20 +156,23 @@ def _hebrew_tail(q: str) -> str:
     return q
 
 
+def unweighted_note(layout: RikuzLayout) -> str:
+    return (
+        f"{len(layout.unweighted)} שאלות ב-VAR אינן משאלות הפרופיל ואין להן משקל, ולכן לא נכנסו לריכוז הציונים: "
+        + " · ".join(_hebrew_tail(q) for q in layout.unweighted)
+    )
+
+
 def staff_score_matrix(
     database_path: Path,
     ids_path: Path,
     var_names_path: Path,
     period: str,
+    questions: Optional[list[str]] = None,
 ) -> tuple[list[str], list[tuple[int, str]], pd.DataFrame]:
     """Return (questions, [(id, name), ...], matrix id×question of staff scores)."""
-    questions = load_var_names(var_names_path)
-    if len(questions) < 14:
-        # pad / truncate to weights length
-        pass
-    questions = questions[: len(QUESTION_WEIGHTS)]
-    while len(questions) < len(QUESTION_WEIGHTS):
-        questions.append(f"שאלה {len(questions) + 1}")
+    if questions is None:
+        questions = rikuz_layout(load_var_names(var_names_path)).questions
 
     name_per_id, all_ids = load_ids_table(ids_path)
     df = load_database_frame(database_path, default_period=period)
@@ -116,7 +213,7 @@ def staff_score_matrix(
     return questions, rows, mat
 
 
-def _domain_formula(row: int, weight_row: int = 5) -> list[str]:
+def _domain_formula(row: int, weight_row: int, layout: RikuzLayout) -> list[str]:
     """Excel formulas for domain + potential columns, rounded to 1 decimal.
 
     Weighted mean over answered questions only: empty cells and 0 are left out
@@ -125,7 +222,11 @@ def _domain_formula(row: int, weight_row: int = 5) -> list[str]:
     """
     wr = weight_row
 
-    def weighted(first: str, last: str) -> str:
+    def weighted(first_q: int, last_q: int) -> str:
+        first = get_column_letter(_Q_FIRST_COL + first_q)
+        last = get_column_letter(_Q_FIRST_COL + last_q)
+        if first == last:  # a domain of one question is that question's score
+            return f'=IF({first}{row}=0,"",ROUND({first}{row},1))'
         vals = f"{first}{row}:{last}{row}"
         weights = f"{first}${wr}:{last}${wr}"
         return (
@@ -133,14 +234,8 @@ def _domain_formula(row: int, weight_row: int = 5) -> list[str]:
             f'/SUMPRODUCT(--({vals}<>0),{weights}),1),"")'
         )
 
-    f_lead = weighted("C", "D")  # Leadership C,D
-    f_vals = weighted("E", "H")  # Values E..H
-    f_id = weighted("I", "J")  # Identity I,J
-    # Thinking skills = K only (as in original file)
-    f_think = f'=IF(K{row}=0,"",ROUND(K{row},1))'
-    f_str = weighted("L", "P")  # Strengths L..P
-    f_pot = weighted("C", "P")  # Potential over all 14 questions
-    return [f_lead, f_vals, f_id, f_think, f_str, f_pot]
+    formulas = [weighted(first, last) for _header, first, last in layout.domains]
+    return formulas + [weighted(0, len(layout.weights) - 1)]  # potential, over all questions
 
 
 def _apply_average_colors(
@@ -244,27 +339,24 @@ _GROUP_FONT = Font(bold=True, size=16, color="FFFFFF")
 _AVG_FILL = PatternFill(start_color="F2F2F2", end_color="F2F2F2", fill_type="solid")
 
 
-def _sheet_last_col(include_start_diff: bool) -> int:
-    return 24 if include_start_diff else _DOMAIN_FIRST_COL + len(DOMAIN_HEADERS) - 1
-
-
-def _prepare_rikuz_sheet(ws, include_start_diff: bool) -> None:
+def _prepare_rikuz_sheet(ws, include_start_diff: bool, layout: RikuzLayout) -> None:
     ws.sheet_view.rightToLeft = True
     ws.column_dimensions["A"].width = 14
     ws.column_dimensions["B"].width = 22
-    for i in range(len(QUESTION_WEIGHTS)):
-        ws.column_dimensions[get_column_letter(_Q_FIRST_COL + i)].width = 14
-    for i in range(6):
-        ws.column_dimensions[get_column_letter(_DOMAIN_FIRST_COL + i)].width = 16
+    for col in range(_Q_FIRST_COL, layout.domain_col):
+        ws.column_dimensions[get_column_letter(col)].width = 14
+    for col in range(layout.domain_col, layout.potential_col + 1):
+        ws.column_dimensions[get_column_letter(col)].width = 16
     if include_start_diff:
-        ws.column_dimensions["W"].width = 16
-        ws.column_dimensions["X"].width = 14
+        ws.column_dimensions[get_column_letter(layout.potential_col + 1)].width = 16
+        ws.column_dimensions[get_column_letter(layout.potential_col + 2)].width = 14
 
 
 def _write_rikuz_block(
     ws,
     start_row: int,
     *,
+    layout: RikuzLayout,
     questions: list[str],
     students: list[tuple[int, str]],
     scores: pd.DataFrame,
@@ -274,7 +366,11 @@ def _write_rikuz_block(
 ) -> int:
     """Write one rikuz block. Returns the next free row after a blank separator."""
     row = start_row
-    last_col = _sheet_last_col(include_start_diff)
+    last_col = layout.last_col(include_start_diff)
+    domain_col, pot_col = layout.domain_col, layout.potential_col
+    pot = get_column_letter(pot_col)
+    start = get_column_letter(pot_col + 1)
+    last_q = get_column_letter(domain_col - 1)
     bold = Font(bold=True)
 
     if group_label:
@@ -290,20 +386,20 @@ def _write_rikuz_block(
 
     weight_row = row
     ws.cell(weight_row, 1, "משקלות")
-    for i, w in enumerate(QUESTION_WEIGHTS):
+    for i, w in enumerate(layout.weights):
         ws.cell(weight_row, _Q_FIRST_COL + i, w)
-    ws.cell(weight_row, _DOMAIN_FIRST_COL, "ציונים מסכמים (לפי משקולות)")
-    ws.cell(weight_row, 22, f"=SUM(C{weight_row}:P{weight_row})")
+    ws.cell(weight_row, domain_col, "ציונים מסכמים (לפי משקולות)")
+    ws.cell(weight_row, pot_col, f"=SUM(C{weight_row}:{last_q}{weight_row})")
     row += 1
 
     header_row = row
     for i, q in enumerate(questions):
         ws.cell(header_row, _Q_FIRST_COL + i, q)
-    for i, h in enumerate(DOMAIN_HEADERS):
-        ws.cell(header_row, _DOMAIN_FIRST_COL + i, h)
+    for i, h in enumerate([d[0] for d in layout.domains] + DOMAIN_HEADERS[-1:]):
+        ws.cell(header_row, domain_col + i, h)
     if include_start_diff:
-        ws.cell(header_row, 23, "ציון פוטנציאל תחילת שנה")
-        ws.cell(header_row, 24, "הפרש מתחילת השנה")
+        ws.cell(header_row, pot_col + 1, "ציון פוטנציאל תחילת שנה")
+        ws.cell(header_row, pot_col + 2, "הפרש מתחילת השנה")
     for col in range(1, last_col + 1):
         cell = ws.cell(header_row, col)
         if cell.value is not None:
@@ -317,29 +413,30 @@ def _write_rikuz_block(
     for idx, (sid, name) in enumerate(students):
         ws.cell(row, 1, sid)
         ws.cell(row, 2, name)
-        for qi in range(len(QUESTION_WEIGHTS)):
+        for qi in range(len(layout.weights)):
             val = scores.iloc[idx, qi] if qi < scores.shape[1] else None
             if val is not None and pd.notna(val):
                 cell = ws.cell(row, _Q_FIRST_COL + qi, round(float(val), 1))
                 cell.number_format = "0.0"
-        for di, formula in enumerate(_domain_formula(row, weight_row)):
-            cell = ws.cell(row, _DOMAIN_FIRST_COL + di, formula)
+        for di, formula in enumerate(_domain_formula(row, weight_row, layout)):
+            cell = ws.cell(row, domain_col + di, formula)
             cell.number_format = "0.0"
         if include_start_diff:
             start_val = (start_potential or {}).get(sid)
             if start_val is not None:
-                cell = ws.cell(row, 23, round(float(start_val), 1))
+                cell = ws.cell(row, pot_col + 1, round(float(start_val), 1))
                 cell.number_format = "0.0"
             diff = ws.cell(
                 row,
-                24,
-                f'=IF(AND(ISNUMBER(V{row}),ISNUMBER(W{row}),W{row}<>0),ROUND(V{row}-W{row},1),"")',
+                pot_col + 2,
+                f"=IF(AND(ISNUMBER({pot}{row}),ISNUMBER({start}{row}),{start}{row}<>0),"
+                f'ROUND({pot}{row}-{start}{row},1),"")',
             )
             diff.number_format = "0.0"
         row += 1
     last_data = row - 1
 
-    for col in range(_DOMAIN_FIRST_COL, last_col + 1):
+    for col in range(domain_col, last_col + 1):
         header = ws.cell(header_row, col)
         if header.value is not None:
             header.fill = _DOMAIN_HEADER_FILL
@@ -348,7 +445,7 @@ def _write_rikuz_block(
         label = ws.cell(avg_row, 2, "ממוצע")
         label.font = bold
         label.fill = _AVG_FILL
-        for col in range(_DOMAIN_FIRST_COL, last_col + 1):
+        for col in range(domain_col, last_col + 1):
             letter = get_column_letter(col)
             cell = ws.cell(
                 avg_row,
@@ -359,7 +456,7 @@ def _write_rikuz_block(
             cell.font = bold
             cell.fill = _AVG_FILL
         _apply_average_colors(
-            ws, first_data, last_data, avg_row, _DOMAIN_FIRST_COL, last_col
+            ws, first_data, last_data, avg_row, domain_col, last_col
         )
         row = avg_row + 1
 
@@ -374,14 +471,17 @@ def build_rikuz_workbook(
     start_potential: Optional[dict[int, float]] = None,
     include_start_diff: bool = False,
     group_label: Optional[str] = None,
+    layout: Optional[RikuzLayout] = None,
 ) -> Workbook:
+    layout = layout or rikuz_layout(questions)
     wb = Workbook()
     ws = wb.active
     ws.title = "Sheet1"
-    _prepare_rikuz_sheet(ws, include_start_diff)
+    _prepare_rikuz_sheet(ws, include_start_diff, layout)
     _write_rikuz_block(
         ws,
         1 if group_label else 5,
+        layout=layout,
         questions=questions,
         students=students,
         scores=scores,
@@ -405,24 +505,37 @@ def load_start_potential_from_rikuz(path: Path) -> dict[int, float]:
         return {}
     df = pd.read_excel(path, header=None)
     out: dict[int, float] = {}
+    # Regular rikuz: questions in C..P, potential in V. A rikuz with fewer questions
+    # is narrower, so when the header row is recognised the columns come from it.
+    pot_col = 21
+    weight_cols = [(2 + qi, w) for qi, w in enumerate(QUESTION_WEIGHTS)]
+    for i in range(min(12, len(df))):
+        labels = ["" if pd.isna(v) else str(v) for v in df.iloc[i]]
+        pots = [c for c, v in enumerate(labels) if "ציון פוטנציאל" in v and "תחילת" not in v]
+        numbered = [(c, _question_number(v)) for c, v in enumerate(labels[: pots[0]])] if pots else []
+        numbered = [(c, n) for c, n in numbered if n is not None]
+        if numbered:
+            if len(numbered) < len(QUESTION_WEIGHTS):
+                pot_col = pots[0]
+                weight_cols = [(c, QUESTION_WEIGHTS[n]) for c, n in numbered]
+            break
     for i in range(len(df)):
         try:
             sid = int(float(df.iloc[i, 0]))
         except Exception:
             continue
-        pot = df.iloc[i, 21] if df.shape[1] > 21 else None
+        pot = df.iloc[i, pot_col] if df.shape[1] > pot_col else None
         try:
             if pot is not None and pd.notna(pot) and not isinstance(pot, str) and float(pot) != 0:
                 out[sid] = float(pot)
                 continue
         except Exception:
             pass
-        # Compute from question columns C..P (indices 2..15)
+        # Compute from the question columns
         # Empty cells and 0 are left out: divide by the weights of answered questions only.
         total = 0.0
         weight_sum = 0.0
-        for qi, w in enumerate(QUESTION_WEIGHTS):
-            col = 2 + qi
+        for col, w in weight_cols:
             if col >= df.shape[1]:
                 break
             val = pd.to_numeric(df.iloc[i, col], errors="coerce")
@@ -480,9 +593,6 @@ def staff_matrix_from_nemala(
     from app.nemala_exports import _extract_name_from_col, _norm_name
 
     questions = questions or default_questions_from_assets()
-    questions = questions[: len(QUESTION_WEIGHTS)]
-    while len(questions) < len(QUESTION_WEIGHTS):
-        questions.append(f"שאלה {len(questions) + 1}")
 
     # Collect names per id across all columns/files
     names_by_id: dict[str, set[str]] = {}
@@ -652,6 +762,8 @@ def generate_grouped_rikuz_from_nemala(
     output_path: Path,
     start_rikuz_path: Optional[Path] = None,
     include_start_diff: bool = False,
+    var_names_path: Optional[Path] = None,
+    school_9_10: bool = False,
 ) -> dict:
     """
     One rikuz sheet from one or more Nemala staff files.
@@ -666,7 +778,13 @@ def generate_grouped_rikuz_from_nemala(
             "חסר קובץ ריכוז תחילת שנה — נדרש לעמודת «ציון פוטנציאל תחילת שנה»"
         )
 
-    questions, students, scores, name_errors = staff_matrix_from_nemala(paths)
+    layout = rikuz_layout(
+        load_var_names(Path(var_names_path)) if var_names_path else default_questions_from_assets(),
+        school_9_10=school_9_10,
+    )
+    questions, students, scores, name_errors = staff_matrix_from_nemala(
+        paths, questions=layout.questions
+    )
     if name_errors:
         details = "; ".join(
             f"ת.ז. {e['ת.ז.']}: {e['שמות']}" for e in name_errors[:10]
@@ -682,6 +800,8 @@ def generate_grouped_rikuz_from_nemala(
 
     orphan_issues = detect_orphan_name_typos(paths)
     warnings: list[str] = []
+    if layout.unweighted:
+        warnings.append(unweighted_note(layout))
     for iss in orphan_issues:
         msg = iss.get("הודעה") or iss.get("סוג", "")
         if msg:
@@ -706,6 +826,7 @@ def generate_grouped_rikuz_from_nemala(
             )
 
     wb = build_rikuz_workbook(
+        layout=layout,
         questions=questions,
         students=students,
         scores=scores,
@@ -746,9 +867,11 @@ def generate_rikuz(
     period: str,
     start_rikuz_path: Optional[Path] = None,
     student_id_order: Optional[list[str]] = None,
+    layout: Optional[RikuzLayout] = None,
 ) -> Path:
+    layout = layout or rikuz_layout(load_var_names(var_names_path))
     questions, students, scores = staff_score_matrix(
-        database_path, ids_path, var_names_path, period
+        database_path, ids_path, var_names_path, period, layout.questions
     )
     students, scores = _reorder_with_scores(students, scores, student_id_order)
     include_diff = period == "END_OF_YEAR"
@@ -757,6 +880,7 @@ def generate_rikuz(
         start_pot = load_start_potential_from_rikuz(start_rikuz_path)
 
     wb = build_rikuz_workbook(
+        layout=layout,
         questions=questions,
         students=students,
         scores=scores,

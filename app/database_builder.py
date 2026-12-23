@@ -33,6 +33,14 @@ _ATZMIT_META_HINTS = (
 _PERSON_ID_RE = re.compile(r"(?<!\d)\d{5,10}(?!\d)")
 
 
+# Self-evaluation exports name no questions, only these fixed Nemala codes
+# (in the order of the 14 profile questions; the same in every program).
+_SELF_CODES = [
+    "Q1098", "Q85", "Q145", "Q233", "Q320", "Q358", "Q462",
+    "Q533", "Q571", "Q672", "Q756", "Q827", "Q1058", "Q898",
+]
+
+
 def normalize_person_id(value) -> Optional[str]:
     if value is None or (isinstance(value, float) and pd.isna(value)):
         return None
@@ -44,6 +52,7 @@ def normalize_person_id(value) -> Optional[str]:
 class DatabaseBuilder:
     def __init__(self, var_names_path: Path):
         self.var_names = load_var_names(var_names_path)
+        self.notes: list[str] = []
 
     @staticmethod
     def safe_mean(row) -> float:
@@ -179,6 +188,38 @@ class DatabaseBuilder:
         out["type"] = TYPE_AMITIM
         return out
 
+    def _self_questions(self, data: pd.DataFrame, answer_idxs: list[int]) -> list[Optional[str]]:
+        """The VAR question of each self-evaluation answer column; None = not in VAR.
+
+        Goes by the question codes, so a VAR file with only some of the questions
+        does not shift the answers. Without codes, columns and VAR go by order.
+        """
+        from app.rikuz_builder import _question_number
+
+        codes = [""] * len(answer_idxs)
+        if len(data):
+            codes = [str(data.iloc[0, i]).strip().upper() for i in answer_idxs]
+        by_number: dict[int, str] = {}
+        for q in self.var_names:
+            number = _question_number(q)
+            if number is not None:
+                by_number.setdefault(number, q)
+        if by_number and any(c in _SELF_CODES for c in codes):
+            out = [by_number.get(_SELF_CODES.index(c)) if c in _SELF_CODES else None for c in codes]
+            # questions outside the profile: only when it is clear which is which
+            extra_cols = [k for k, c in enumerate(codes) if c not in _SELF_CODES]
+            extra_vars = [q for q in self.var_names if q not in by_number.values()]
+            if len(extra_cols) == len(extra_vars):
+                for k, q in zip(extra_cols, extra_vars):
+                    out[k] = q
+            return out
+        if len(answer_idxs) != len(self.var_names):
+            self.notes.append(
+                f"בקובץ ההערכה העצמית יש {len(answer_idxs)} שאלות וב-VAR יש {len(self.var_names)}, "
+                "ואין בקובץ קודי שאלות מוכרים. השאלות הותאמו לפי הסדר — כדאי לבדוק את הציונים העצמיים"
+            )
+        return (list(self.var_names) + [None] * len(answer_idxs))[: len(answer_idxs)]
+
     def read_atzmit(self, path: Path) -> pd.DataFrame:
         df = pd.read_excel(path, header=None)
         df = df.dropna(how="all")
@@ -228,21 +269,20 @@ class DatabaseBuilder:
             else:
                 answer_idxs = [i for i in range(data.shape[1]) if i != id_idx]
 
+        questions = self._self_questions(data, answer_idxs)
         dfs = []
         for _, row in data.iterrows():
             pid = normalize_person_id(row.iloc[id_idx] if id_idx < len(row) else None)
             if not pid:
                 continue
             rates = pd.to_numeric(row.iloc[answer_idxs], errors="coerce")
-            n = min(len(rates), len(self.var_names))
-            for i in range(n):
-                rate = rates.iloc[i]
-                if pd.isna(rate) or float(rate) == 0:
+            for question, rate in zip(questions, rates):
+                if question is None or pd.isna(rate) or float(rate) == 0:
                     continue
                 dfs.append(
                     {
                         "id": pid,
-                        "question": self.var_names[i],
+                        "question": question,
                         "rate": float(rate),
                     }
                 )
@@ -476,4 +516,5 @@ def build_database(
         "type_counts": type_counts,
         "row_count": len(df),
         "columns_without_id": without_id,
+        "notes": builder.notes,
     }

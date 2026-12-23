@@ -91,10 +91,12 @@ from app.report_generator import generate_all_reports
 from app.rikuz_builder import (
     generate_grouped_rikuz_from_nemala,
     generate_rikuz,
+    rikuz_layout,
+    unweighted_note,
     person_order_from_nemala,
 )
 from app.segel_merge import merge_segel_exports
-from app.tabular_io import convert_csv_to_xlsx, ensure_xlsx_copy, load_ids_table, resolve_input_file
+from app.tabular_io import convert_csv_to_xlsx, ensure_xlsx_copy, load_ids_table, load_var_names, resolve_input_file
 from app.validator import validate_database
 
 st.set_page_config(
@@ -109,8 +111,10 @@ PROGRAM_LABELS = {
     "hamama": "חממה",
     "meitz": "מאיץ",
     "raidat": "ראידאת",
-    "school_t1": "בית ספר",
+    "school_t1": "בית ספר ט-י",
+    "school_yayb": "בית ספר יא-יב",
 }
+SCHOOL_9_10 = "בית ספר ט-י"  # 10 profile questions; every other program has 14
 PERIOD_HE = {
     "START_OF_YEAR": "תחילת שנה",
     "MID_YEAR": "אמצע שנה",
@@ -236,7 +240,9 @@ def esc(text) -> str:
 def display_program_label(label: str) -> str:
     text = re.sub(r"\s+קוד\s*$", "", (label or "").strip())
     if text.startswith("בית ספר"):
-        return "בית ספר"
+        # runs saved before the split into grades («בית ספר») are grades 9-10
+        upper = re.search(r"י[\"'׳״]?[אב](?![א-ת])", text)
+        return PROGRAM_LABELS["school_yayb"] if upper else SCHOOL_9_10
     return text
 
 
@@ -245,8 +251,6 @@ def slugify(text: str) -> str:
     known = {v: k for k, v in PROGRAM_LABELS.items()}
     if text in known:
         return known[text]
-    if text.startswith("בית ספר"):
-        return "school_t1"
     slug = re.sub(r"\s+", "_", text)
     slug = re.sub(r"[^\w֐-׿\-]", "", slug, flags=re.UNICODE)
     return slug or "program"
@@ -803,6 +807,7 @@ def run_full_pipeline(paths, program_label, year, period, include_peers, gen_pdf
             include_peers=include_peers,  # each group's peer file is used if it was uploaded
             group_dirs=group_dirs,
         )
+        warnings.extend(summary["notes"])
         for kind, label, n in summary["columns_without_id"]:
             warnings.append(
                 f"בקובץ הערכת {kind} יש {n} עמודות ציונים בלי ת.ז. בכותרת, ולכן הן לא נכנסו לחישובים: «{label}»"
@@ -837,7 +842,14 @@ def run_full_pipeline(paths, program_label, year, period, include_peers, gen_pdf
     step("מחשב ריכוז ציונים")
     rikuz_path = data / "ריכוז_ציונים.xlsx"
     start_rikuz = uploads / "start_rikuz.xlsx"
+    layout = rikuz_layout(
+        load_var_names(var_names_path),
+        school_9_10=display_program_label(program_label) == SCHOOL_9_10,
+    )
+    if layout.unweighted:
+        warnings.append(unweighted_note(layout))
     generate_rikuz(
+        layout=layout,
         database_path=db_path,
         ids_path=ids_path,
         var_names_path=var_names_path,
@@ -927,7 +939,7 @@ with st.sidebar:
 
     st.markdown('<div class="gp-side-h">תוכנית ומועד</div>', unsafe_allow_html=True)
     catalog = list_programs()
-    labels = sorted({display_program_label(p["label"]) for p in catalog})
+    labels = sorted({display_program_label(p["label"]) for p in catalog} | set(PROGRAM_LABELS.values()))
     current_label = display_program_label(st.session_state.selected_program_label)
     if current_label and current_label not in labels:
         labels = [current_label] + labels
@@ -940,6 +952,8 @@ with st.sidebar:
         program_label = st.text_input("שם התוכנית החדשה", placeholder="למשל: מאיץ צפון").strip()
     else:
         program_label = choice
+    if display_program_label(program_label) == SCHOOL_9_10:
+        st.caption("שכבות ט-י: ריכוז הציונים מחושב לפי 10 שאלות, בלי «זהות ושייכות»")
 
     year = st.text_input("שנה", value=st.session_state.selected_year).strip()
     saved_years = sorted(
@@ -1018,6 +1032,7 @@ if rikuz_mode:
     uploads = paths["uploads"]
     group_dir = uploads / "rikuz_groups"
     start_rikuz = uploads / "start_rikuz.xlsx"
+    rikuz_vars = uploads / "rikuz_var_names.xlsx"  # optional: only these questions
 
     nemala_paths = sorted(group_dir.glob("*.xlsx")) if group_dir.exists() else []
     can_rikuz = bool(nemala_paths) and (start_rikuz.exists() if is_end else True)
@@ -1026,7 +1041,7 @@ if rikuz_mode:
     with st.container(key="card_rikuz_upload"):
         section_header(
             "1", "העלאת קבצים",
-            "תהליך נפרד מהכרטיסים — לא צריך ids ולא var_names. השם, ת.ז. והשאלה נלקחים מכותרות העמודות בנמלה; "
+            "תהליך נפרד מהכרטיסים — לא צריך ids. קובץ שמות שאלות (VAR) הוא רשות: אם מעלים אותו, הריכוז מחושב רק לפי השאלות שבו. השם, ת.ז. והשאלה נלקחים מכותרות העמודות בנמלה; "
             "כמה קבצי סגל נכנסים לאותה טבלה.",
         )
         rikuz_uploads = st.file_uploader(
@@ -1042,10 +1057,13 @@ if rikuz_mode:
             group_dir.mkdir(parents=True, exist_ok=True)
             for old in group_dir.glob("*.xlsx"):
                 old.unlink()
+            rikuz_vars.unlink(missing_ok=True)
             for uf in rikuz_uploads:
                 internal = resolve_upload_name(uf.name)
                 if internal == "start_rikuz.xlsx" or ("ריכוז" in uf.name and "תחילת" in uf.name):
                     save_upload(uf, start_rikuz)
+                elif internal == "var_names.xlsx":
+                    save_upload(uf, rikuz_vars)
                 elif internal == "segel.xlsx" or "סגל" in uf.name:
                     dest = group_dir / f"{safe_stem(uf.name)}.xlsx"
                     n = 2
@@ -1071,6 +1089,12 @@ if rikuz_mode:
                 "state": "ok" if start_rikuz.exists() else "miss",
                 "badge": "מוכן" if start_rikuz.exists() else "חסר",
             })
+        tiles.append({
+            "name": "שמות שאלות (VAR)",
+            "fn": "var_names.xlsx",
+            "state": "ok" if rikuz_vars.exists() else "opt",
+            "badge": "מוכן" if rikuz_vars.exists() else "רשות",
+        })
         file_tiles(tiles)
 
         def _fix_groups(sources, fixed):
@@ -1097,6 +1121,8 @@ if rikuz_mode:
                         output_path=out_path,
                         start_rikuz_path=start_rikuz if is_end else None,
                         include_start_diff=is_end,
+                        var_names_path=rikuz_vars if rikuz_vars.exists() else None,
+                        school_9_10=display_program_label(program_label) == SCHOOL_9_10,
                     )
                 st.session_state.rikuz_only_bytes = out_path.read_bytes()
                 st.session_state.rikuz_only_name = (
