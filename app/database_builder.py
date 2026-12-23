@@ -29,11 +29,15 @@ _ATZMIT_META_HINTS = (
 )
 
 
+# Whole number only: a 10-digit ID must not be cut to its first 9 digits.
+_PERSON_ID_RE = re.compile(r"(?<!\d)\d{5,10}(?!\d)")
+
+
 def normalize_person_id(value) -> Optional[str]:
     if value is None or (isinstance(value, float) and pd.isna(value)):
         return None
     s = str(value).strip()
-    match = re.search(r"\d{8,9}", s)
+    match = _PERSON_ID_RE.search(s)
     return match.group(0) if match else None
 
 
@@ -53,7 +57,7 @@ class DatabaseBuilder:
 
     @staticmethod
     def get_person_id(col_name) -> Optional[str]:
-        match = re.search(r"\d{8,9}", str(col_name))
+        match = _PERSON_ID_RE.search(str(col_name))
         return match.group(0) if match else None
 
     @staticmethod
@@ -64,7 +68,7 @@ class DatabaseBuilder:
     def get_question_heb(self, col_name) -> str:
         raw = str(col_name).strip()
         cleaned = re.sub(r"\s*-\s*Q\d+\s*$", "", raw, flags=re.I).strip()
-        if re.fullmatch(r"\d{8,9}", cleaned):
+        if _PERSON_ID_RE.fullmatch(cleaned):
             return ""
         best = None
         best_len = 0
@@ -87,21 +91,27 @@ class DatabaseBuilder:
         rater_id_col: Optional[str] = None,
         exclude_self: bool = False,
     ) -> pd.DataFrame:
-        person_cols = df.filter(regex=str(pid), axis=1)
-        if person_cols.shape[1] == 0:
+        sub = df.loc[:, [self.get_person_id(c) == str(pid) for c in df.columns]]
+        if sub.shape[1] == 0:
             return pd.DataFrame(columns=["id", "question", "rate"])
+        if exclude_self and rater_id_col and rater_id_col in df.columns:
+            sub = sub[df[rater_id_col].map(normalize_person_id) != str(pid)]
 
-        sub = person_cols.copy()
-        if rater_id_col and rater_id_col in df.columns:
-            sub[rater_id_col] = df[rater_id_col].astype(str).values
-            if exclude_self:
-                sub = sub[sub[rater_id_col] != str(pid)]
-            sub = sub.drop(columns=[rater_id_col])
-
-        p = sub.T
-        p["rate"] = p.apply(lambda row: self.safe_mean(row), axis=1)
-        p["id"] = str(pid)
-        p["question"] = p.index.map(self.get_question_heb)
+        # One row per question, over all of the student's columns for it: a student
+        # written under two IDs has two columns per question once they are united.
+        by_question: dict[str, list[int]] = {}
+        for i, col in enumerate(sub.columns):
+            by_question.setdefault(self.get_question_heb(col), []).append(i)
+        p = pd.DataFrame(
+            {
+                "id": str(pid),
+                "question": list(by_question),
+                "rate": [
+                    self.safe_mean(pd.Series(sub.iloc[:, idx].to_numpy().ravel()))
+                    for idx in by_question.values()
+                ],
+            }
+        )
         p = p[p["question"].astype(str).str.len() > 1]
         p = p[p["rate"].notna()]
         return p[["id", "question", "rate"]].reset_index(drop=True)
@@ -129,7 +139,7 @@ class DatabaseBuilder:
     def read_segel(self, path: Path) -> pd.DataFrame:
         df = self.process_file(path, is_self=False, drop=False)
         df = df.drop(columns=[c for c in COLS_TO_DROP if c in df.columns], errors="ignore")
-        ids = list({self.get_person_id(c) for c in df.columns[1:]})
+        ids = list(dict.fromkeys(self.get_person_id(c) for c in df.columns[1:]))
         ids = [i for i in ids if i]
         out = pd.concat(
             [

@@ -43,7 +43,7 @@ def _reload_stale_app_modules() -> None:
         return
     # dependencies first; a second pass settles any remaining order issues
     order = [
-        "app.config", "app.file_map", "app.tabular_io", "app.scoring_rules", "app.pdf_render",
+        "app.config", "app.file_map", "app.tabular_io", "app.identity", "app.scoring_rules", "app.pdf_render",
         "app.segel_merge", "app.validator", "app.input_loader", "app.database_builder",
         "app.nemala_exports", "app.rikuz_builder", "app.report_generator",
     ]
@@ -71,6 +71,15 @@ from app.file_map import (
     OUTPUT_DISPLAY_ORDER,
     resolve_upload_name,
 )
+from app.identity import (
+    DECISIONS_FILE,
+    IGNORE,
+    apply_decisions,
+    find_questions,
+    load_decisions,
+    save_decisions,
+    valid_answer,
+)
 from app.pdf_render import pdf_engine
 from app.input_loader import PROGRAMS_DIR, list_programs, program_dir
 from app.nemala_exports import (
@@ -85,7 +94,7 @@ from app.rikuz_builder import (
     person_order_from_nemala,
 )
 from app.segel_merge import merge_segel_exports
-from app.tabular_io import convert_csv_to_xlsx, ensure_xlsx_copy, resolve_input_file
+from app.tabular_io import convert_csv_to_xlsx, ensure_xlsx_copy, load_ids_table, resolve_input_file
 from app.validator import validate_database
 
 st.set_page_config(
@@ -430,6 +439,91 @@ def render_groups_panel(uploads: Path) -> None:
             st.rerun()
 
 
+# ── Same student? (names and IDs that don't match the IDS list) ──────────────
+def evaluation_sets(uploads: Path) -> list[tuple[str, Path]]:
+    return [(FIRST_GROUP, uploads)] + [(g.name, g) for g in list_group_dirs(uploads)]
+
+
+@st.cache_data(show_spinner="בודק התאמת שמות ותעודות זהות...", max_entries=20)
+def _scan_identities(signature: tuple, sets: list[tuple[str, str]], ids_path: str, include_peers: bool):
+    roster, _ids = load_ids_table(Path(ids_path))
+    questions, strangers = find_questions([(g, Path(d)) for g, d in sets], roster, include_peers)
+    return roster, questions, strangers
+
+
+def scan_identities(uploads: Path, include_peers: bool):
+    """(roster, questions, people not in IDS); rescanned only when an input file changes."""
+    ids_path = resolve_input_file(uploads, "ids")
+    if ids_path is None:
+        return {}, [], []
+    sets = evaluation_sets(uploads)
+    files = [ids_path] + [d / f for _g, d in sets for f, _l in GROUP_FILES if (d / f).exists()]
+    signature = tuple((str(f), f.stat().st_mtime_ns, f.stat().st_size) for f in files)
+    return _scan_identities(signature, [(g, str(d)) for g, d in sets], str(ids_path), include_peers)
+
+
+def render_identity_questions(uploads: Path, include_peers: bool) -> int:
+    """Ask about every suspected name / ID mistake. Returns how many are unanswered."""
+    try:
+        roster, questions, _strangers = scan_identities(uploads, include_peers)
+    except Exception as e:
+        st.error(f"בדיקת השמות ותעודות הזהות נכשלה: {e}")
+        return 0
+    if not questions:
+        return 0
+    decisions = load_decisions(uploads)
+    with st.container(border=True, key="identity_questions"):
+        title_slot = st.empty()
+        st.caption(
+            "השם או תעודת הזהות בקובצי ההערכה לא תואמים לרשימת החניכים (IDS). "
+            "«אותו תלמיד» — הציונים ייכנסו לחישובים לפי ת.ז. שב-IDS. "
+            "«לא אותו תלמיד» — הציונים האלה לא ייכנסו לחישובים. הקבצים שהעלית לא משתנים."
+        )
+        open_count = 0
+        for q in questions:
+            p = q.person
+            options = [str(c) for c in q.candidates] + [IGNORE]
+            single = len(q.candidates) == 1
+
+            def label(o, single=single):
+                if o == IGNORE:
+                    return "לא אותו תלמיד — לא להכניס לחישובים"
+                who = f"{roster.get(int(o)) or 'ללא שם'} – {o}"
+                return ("כן, אותו תלמיד: " if single else "זה התלמיד: ") + who + " — להכניס לחישובים"
+
+            with st.container(border=True):
+                st.markdown(f"**{esc(p.name or 'ללא שם')} – {p.pid}** · {esc(' , '.join(p.sources))}")
+                if q.reason == "id":
+                    st.caption("תעודת הזהות הזו לא נמצאת ב-IDS. האם זה אחד מהתלמידים ברשימה?")
+                else:
+                    st.caption(
+                        f"ב-IDS תעודת הזהות הזו שייכת ל«{roster.get(int(p.pid))}», אבל השם בקובץ שונה. מי התלמיד?"
+                    )
+                for c in q.candidates:
+                    if q.already.get(c):
+                        st.caption(
+                            f":orange[שימו לב: ל{roster.get(c)} כבר יש ציונים משלו ב{', '.join(q.already[c])} — "
+                            "ייתכן שאלה שני תלמידים שונים.]"
+                        )
+                saved = valid_answer(q, decisions)
+                answer = st.radio(
+                    "אותו תלמיד?", options, format_func=label,
+                    index=options.index(saved) if saved else None,
+                    key=f"identity_{st.session_state.run_id}_{st.session_state.nemala_upload_epoch}_{q.key}",
+                    label_visibility="collapsed",
+                )
+            if answer is None:
+                open_count += 1
+            elif answer != saved:
+                decisions[q.key] = answer
+                save_decisions(uploads, decisions)
+        title_slot.markdown(
+            f"**:orange[:material/help: אותו תלמיד? שאלות שמחכות לתשובה: {open_count}]**" if open_count
+            else f"**:green[:material/check_circle: כל השאלות על שמות ות.ז. נענו ({len(questions)})]**"
+        )
+    return open_count
+
+
 def install_fixed_group_files(sources: list[Path], fixed_paths: list[Path], dest_dir: Path) -> None:
     """Replace Nemala files with the auto-fixed copies, keeping original names."""
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -547,6 +641,10 @@ def load_inputs_from(src: Path, paths: dict) -> list[str]:
         clear_segel(uploads)
         shutil.copy2(src / "segel.xlsx", uploads / "segel.xlsx")
         copied.append("segel.xlsx")
+    # answers about names / IDs belong to the files they were given for
+    (uploads / DECISIONS_FILE).unlink(missing_ok=True)
+    if (src / DECISIONS_FILE).exists():
+        shutil.copy2(src / DECISIONS_FILE, uploads / DECISIONS_FILE)
     # the loaded program's added groups replace any groups of this run
     shutil.rmtree(groups_root(uploads), ignore_errors=True)
     src_groups = src / GROUPS_DIR
@@ -569,6 +667,10 @@ def save_program_snapshot(slug: str, label: str, year: str, uploads: Path, data:
             copied.append(name)
         elif name == "amitim.xlsx":
             (dest / name).unlink(missing_ok=True)  # this run had no peer file
+    if (uploads / DECISIONS_FILE).exists():
+        shutil.copy2(uploads / DECISIONS_FILE, dest / DECISIONS_FILE)
+    else:
+        (dest / DECISIONS_FILE).unlink(missing_ok=True)
     if (data / "database.xlsx").exists():
         shutil.copy2(data / "database.xlsx", dest / "database.xlsx")
         copied.append("database.xlsx")
@@ -647,10 +749,8 @@ def run_full_pipeline(paths, program_label, year, period, include_peers, gen_pdf
         miss = group_missing(g)
         if miss:
             raise FileNotFoundError(f"בקבוצה «{g.name}» חסר: " + ", ".join(miss))
-    # group 1 = the files in uploads/ itself; added groups follow
-    group_dirs = [uploads] + extra_groups if extra_groups else []
     if extra_groups:
-        step(f"{len(group_dirs)} קבוצות: " + " · ".join([FIRST_GROUP] + [g.name for g in extra_groups]))
+        step(f"{len(extra_groups) + 1} קבוצות: " + " · ".join([FIRST_GROUP] + [g.name for g in extra_groups]))
     sources = all_segel_sources(uploads)
 
     ids_path = resolve_input_file(uploads, "ids")
@@ -669,14 +769,39 @@ def run_full_pipeline(paths, program_label, year, period, include_peers, gen_pdf
         )
 
     has_surveys = (uploads / "atzmit.xlsx").exists() and (uploads / "segel.xlsx").exists()
+    order_sources = sources
     if has_surveys:
-        step("בונה מאגר ציונים מהשאלונים" + (" של כל הקבוצות" if group_dirs else ""))
+        step("מתאים שמות ותעודות זהות לרשימת החניכים")
+        roster, questions, strangers = scan_identities(uploads, include_peers)
+        resolved = data / "resolved"
+        shutil.rmtree(resolved, ignore_errors=True)
+        # copies of each group's files with the user's answers applied (group 1 first)
+        group_dirs = apply_decisions(
+            evaluation_sets(uploads), questions, load_decisions(uploads), resolved
+        )
+        order_sources = [g / "segel.xlsx" for g in group_dirs]
+        decisions = load_decisions(uploads)
+        for q in questions:
+            ans = valid_answer(q, decisions)
+            who = f"{q.person.name or 'ללא שם'} – {q.person.pid}"
+            warnings.append(
+                f"לפי תשובתך, הציונים של {who} לא נכנסו לחישובים ({', '.join(q.person.sources)})"
+                if ans == IGNORE else
+                f"לפי תשובתך, הציונים של {who} נכנסו לחישובים של {roster.get(int(ans))} – {ans} "
+                f"({', '.join(q.person.sources)})"
+            )
+        if strangers:
+            warnings.append(
+                f"{len(strangers)} מופיעים בקובצי ההערכה אבל לא ב-IDS, ולכן לא נכנסו לחישובים: "
+                + " · ".join(f"{p.name or 'ללא שם'} – {p.pid}" for p in strangers)
+            )
+        step("בונה מאגר ציונים מהשאלונים" + (" של כל הקבוצות" if extra_groups else ""))
         summary = build_database(
             uploads_dir=uploads,
             data_dir=data,
             period=period,
             include_peers=include_peers,  # each group's peer file is used if it was uploaded
-            group_dirs=group_dirs or None,
+            group_dirs=group_dirs,
         )
     elif resolve_input_file(data, "database"):
         summary = {"row_count": None, "student_count": None, "type_counts": {}}
@@ -688,7 +813,7 @@ def run_full_pipeline(paths, program_label, year, period, include_peers, gen_pdf
 
     step("בודק את איכות הנתונים")
     val = validate_database(
-        database_path=db_path, ids_path=ids_path, vars_path=ASSETS_DIR / "vars.txt", period=period
+        database_path=db_path, ids_path=ids_path, vars_path=var_names_path, period=period
     )
     if val["blocking"]:
         raise ValueError("בדיקת נתונים נכשלה: " + "; ".join(val["issues"]))
@@ -715,7 +840,7 @@ def run_full_pipeline(paths, program_label, year, period, include_peers, gen_pdf
         output_path=rikuz_path,
         period=period,
         start_rikuz_path=start_rikuz if start_rikuz.exists() else None,
-        student_id_order=person_order_from_nemala(sources),
+        student_id_order=person_order_from_nemala(order_sources),
     )
     if period == "END_OF_YEAR":
         (output / "end-year").mkdir(parents=True, exist_ok=True)
@@ -729,6 +854,7 @@ def run_full_pipeline(paths, program_label, year, period, include_peers, gen_pdf
         period=period,
         report_types=["segel", "students"],
         generate_pdf=gen_pdf,
+        var_names_path=var_names_path,  # cards show only the questions in VAR
         progress_callback=on_progress,
     )
 
@@ -1088,6 +1214,7 @@ with card1:
                           "state": "ok" if ok else "opt", "badge": "מוכן" if ok else "רשות"})
         file_tiles(tiles)
         render_groups_panel(uploads)
+        identity_slot = st.empty()  # filled once all required files are in
         sources = all_segel_sources(uploads)
 
         with st.expander("מה כל קובץ, ומה מקבלים ב-ZIP", icon=":material/info:"):
@@ -1124,7 +1251,11 @@ for _g in list_group_dirs(uploads):
     _m = group_missing(_g)
     if _m:
         missing.append(f"{_g.name}: " + ", ".join(_m))
-ready = not missing
+open_questions = 0
+if not missing:
+    with card1, identity_slot.container():
+        open_questions = render_identity_questions(uploads, include_peers)
+ready = not missing and not open_questions
 has_result = bool(st.session_state.last_package_bytes)
 
 with card2:
@@ -1133,6 +1264,8 @@ with card2:
                         help=None if wkhtml else "אין מנוע PDF זמין בשרת הזה")
     if missing:
         st.caption("חסרים: " + " · ".join(missing))
+    if open_questions:
+        st.caption(f"לפני ההפקה צריך לענות על השאלות «אותו תלמיד?» למעלה ({open_questions})")
     if st.button("הכן את כל הכרטיסים והקבצים", type="primary", icon=":material/rocket_launch:",
                  disabled=not ready, width="stretch"):
         t0 = time.time()
@@ -1243,7 +1376,7 @@ with card3:
 # Stepper reflects the state after this run's actions.
 with stepper_slot:
     stepper([
-        ("קבצי קלט", "כל הקבצים מוכנים" if ready else f"חסרים {len(missing)}", "done" if ready else "current"),
+        ("קבצי קלט", "כל הקבצים מוכנים" if ready else (f"חסרים {len(missing)}" if missing else f"שאלות פתוחות: {open_questions}"), "done" if ready else "current"),
         ("הפקה", "כרטיסים, מאגר וריכוז", "done" if has_result else ("current" if ready else "todo")),
         ("הורדה", "ZIP ותצוגה מקדימה", "current" if has_result else "todo"),
     ])

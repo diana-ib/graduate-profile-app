@@ -10,7 +10,7 @@ from typing import Any
 import pandas as pd
 
 from app.config import TYPE_AMITIM, TYPE_ATZMIT, TYPE_SEGEL
-from app.tabular_io import load_database_frame, load_ids_table, resolve_input_file
+from app.tabular_io import load_database_frame, load_ids_table, load_var_names, resolve_input_file
 
 
 def _normalize_question(q: str) -> str:
@@ -23,6 +23,8 @@ def load_ids(ids_path: Path) -> dict[int, str]:
 
 
 def load_vars(vars_path: Path) -> set[str]:
+    if vars_path.suffix.lower() != ".txt":  # the program's own var_names file
+        return {_normalize_question(q) for q in load_var_names(vars_path)}
     with open(vars_path, encoding="utf-8-sig") as f:
         data = json.load(f)
     questions: set[str] = set()
@@ -128,7 +130,10 @@ def validate_database(
     questions_in_db = {_normalize_question(q) for q in df["question"].astype(str)}
     unknown_questions = questions_in_db - expected_questions
     if unknown_questions:
-        warnings.append(f"{len(unknown_questions)} שאלות במאגר שאינן ב-vars.txt")
+        warnings.append(
+            f"{len(unknown_questions)} שאלות בקובצי ההערכה אינן בקובץ שמות השאלות (VAR) — "
+            f"לא יופיעו בכרטיסים: {' · '.join(sorted(unknown_questions))}"
+        )
 
     missing_by_type: dict[str, set[int]] = {TYPE_ATZMIT: set(), TYPE_SEGEL: set(), TYPE_AMITIM: set()}
     for sid in students_in_ids:

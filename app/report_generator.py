@@ -21,7 +21,13 @@ from app.config import (
     TYPE_SEGEL,
 )
 from app.pdf_render import html_to_pdf
-from app.tabular_io import expand_id_set, load_database_frame, load_ids_table, repair_mojibake
+from app.tabular_io import (
+    expand_id_set,
+    load_database_frame,
+    load_ids_table,
+    load_var_names,
+    repair_mojibake,
+)
 from app.scoring_rules import (
     DEFAULT_THRESHOLDS,
     ScoringThresholds,
@@ -48,6 +54,31 @@ def _hebrew_tokens(q: str) -> list[str]:
     q = normalize_question(q)
     q = re.sub(r"\s*-\s*Q\d+\s*$", "", q, flags=re.I)
     return [m.strip() for m in re.findall(r"[א-ת][א-ת\s,'()]+", q) if len(m.strip()) >= 6]
+
+
+EXTRA_QUESTIONS_TITLE = "أسئلة إضافية - שאלות נוספות"
+
+
+def _question_tail(q: str) -> str:
+    """Hebrew half of a bilingual question, without spaces and punctuation."""
+    return re.sub(r"[^א-ת]", "", normalize_question(q).rsplit(" - ", 1)[-1]) or _question_match_key(q)
+
+
+def questions_for_cards(allvars: dict, var_names: list[str]) -> dict[str, list[str]]:
+    """The VAR file's questions, arranged under the card's domains.
+
+    Questions that are not in VAR are left off the card; a VAR question the card
+    template does not know goes under a domain of its own at the end.
+    """
+    domain_of = {_question_tail(q): title for title, qs in allvars.items() for q in qs}
+    order = {tail: i for i, tail in enumerate(domain_of)}
+    out: dict[str, list[str]] = {title: [] for title in allvars}
+    out[EXTRA_QUESTIONS_TITLE] = []
+    known = [q for q in var_names if _question_tail(q) in domain_of]
+    for q in sorted(known, key=lambda q: order[_question_tail(q)]):
+        out[domain_of[_question_tail(q)]].append(q)
+    out[EXTRA_QUESTIONS_TITLE] = [q for q in var_names if _question_tail(q) not in domain_of]
+    return {title: qs for title, qs in out.items() if qs}
 
 
 def load_database(database_path: Path, period: str) -> dict:
@@ -240,12 +271,15 @@ def generate_all_reports(
     generate_pdf: bool = True,
     progress_callback: Optional[Callable[[int, int, int], None]] = None,
     thresholds: ScoringThresholds = DEFAULT_THRESHOLDS,
+    var_names_path: Optional[Path] = None,
 ) -> dict:
     """Generate reports for all students. report_types: 'segel', 'students', or both."""
     with open(assets_dir / "titles.txt", encoding="utf-8-sig") as f:
         titles = json.load(f)
     with open(assets_dir / "vars.txt", encoding="utf-8-sig") as f:
         allvars = json.load(f)
+    if var_names_path is not None:
+        allvars = questions_for_cards(allvars, load_var_names(var_names_path))
     with open(assets_dir / "strings.txt", encoding="utf-8-sig") as f:
         strings = json.load(f)
     with open(assets_dir / "template.html", encoding="utf-8") as f:
