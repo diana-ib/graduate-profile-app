@@ -45,7 +45,7 @@ def _reload_stale_app_modules() -> None:
     order = [
         "app.config", "app.file_map", "app.tabular_io", "app.identity", "app.scoring_rules", "app.pdf_render",
         "app.segel_merge", "app.validator", "app.input_loader", "app.database_builder",
-        "app.nemala_exports", "app.rikuz_builder", "app.report_generator",
+        "app.nemala_exports", "app.extra_questions", "app.rikuz_builder", "app.report_generator",
     ]
     for _ in range(2):
         for name in order:
@@ -90,8 +90,10 @@ from app.nemala_exports import (
 from app.report_generator import generate_all_reports
 from app.rikuz_builder import (
     generate_grouped_rikuz_from_nemala,
+    by_order_note,
     generate_rikuz,
     rikuz_layout,
+    staff_extras,
     unweighted_note,
     person_order_from_nemala,
 )
@@ -852,7 +854,11 @@ def run_full_pipeline(paths, program_label, year, period, include_peers, gen_pdf
     )
     if layout.unweighted:
         warnings.append(unweighted_note(layout))
+    extras = staff_extras(order_sources, load_var_names(var_names_path), layout)
+    if any(q.by_order for q in extras):
+        warnings.append(by_order_note(extras))
     generate_rikuz(
+        extras=extras,
         layout=layout,
         database_path=db_path,
         ids_path=ids_path,

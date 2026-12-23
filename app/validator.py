@@ -132,7 +132,7 @@ def validate_database(
     if unknown_questions:
         warnings.append(
             f"{len(unknown_questions)} שאלות בקובצי ההערכה אינן בקובץ שמות השאלות (VAR) — "
-            f"לא יופיעו בכרטיסים: {' · '.join(sorted(unknown_questions))}"
+            f"לא יופיעו בכרטיסים (שאלות של הסגל מופיעות בסוף ריכוז הציונים, בלי משקל): {' · '.join(sorted(unknown_questions))}"
         )
 
     missing_by_type: dict[str, set[int]] = {TYPE_ATZMIT: set(), TYPE_SEGEL: set(), TYPE_AMITIM: set()}

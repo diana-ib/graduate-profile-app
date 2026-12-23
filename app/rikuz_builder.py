@@ -16,6 +16,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from app.config import TYPE_SEGEL
+from app.extra_questions import ExtraQuestion, by_order_note, extra_staff_questions
 from app.tabular_io import load_database_frame, load_ids_table, load_var_names, resolve_input_file
 
 # Fixed weights for the 14 profile questions (same order as var_names / vars.txt)
@@ -156,9 +157,15 @@ def _hebrew_tail(q: str) -> str:
     return q
 
 
+def staff_extras(paths: list[Path], var_names: list[str], layout: RikuzLayout) -> list[ExtraQuestion]:
+    """Staff questions with no weight: not in VAR, or in VAR but not a profile question."""
+    weighted = [q for q in var_names if q not in layout.unweighted]
+    return extra_staff_questions(paths, weighted)
+
+
 def unweighted_note(layout: RikuzLayout) -> str:
     return (
-        f"{len(layout.unweighted)} שאלות ב-VAR אינן משאלות הפרופיל ואין להן משקל, ולכן לא נכנסו לריכוז הציונים: "
+        f"{len(layout.unweighted)} שאלות ב-VAR אינן משאלות הפרופיל ואין להן משקל. הציונים שלהן מופיעים בסוף ריכוז הציונים ולא נכנסים לחישוב: "
         + " · ".join(_hebrew_tail(q) for q in layout.unweighted)
     )
 
@@ -363,6 +370,7 @@ def _write_rikuz_block(
     start_potential: Optional[dict[int, float]] = None,
     include_start_diff: bool = False,
     group_label: Optional[str] = None,
+    extras: Optional[list[ExtraQuestion]] = None,
 ) -> int:
     """Write one rikuz block. Returns the next free row after a blank separator."""
     row = start_row
@@ -409,8 +417,24 @@ def _write_rikuz_block(
             ws.cell(weight_row, 1).font = bold
     row += 1
 
+    # questions outside VAR: after all the calculated columns, with no weight
+    extras = extras or []
+    if extras:
+        ws.cell(weight_row, last_col + 1, "שאלות נוספות (ללא משקל)")
+    for i, extra in enumerate(extras):
+        cell = ws.cell(header_row, last_col + 1 + i, extra.label)
+        cell.font = bold
+        cell.alignment = Alignment(wrap_text=True, horizontal="center")
+        ws.column_dimensions[get_column_letter(last_col + 1 + i)].width = 18
+
     first_data = row
     for idx, (sid, name) in enumerate(students):
+        for i, extra in enumerate(extras):
+            answer = extra.answer_for(sid)
+            if answer is not None:
+                cell = ws.cell(row, last_col + 1 + i, answer)
+                if not isinstance(answer, str):
+                    cell.number_format = "0.0"
         ws.cell(row, 1, sid)
         ws.cell(row, 2, name)
         for qi in range(len(layout.weights)):
@@ -472,6 +496,7 @@ def build_rikuz_workbook(
     include_start_diff: bool = False,
     group_label: Optional[str] = None,
     layout: Optional[RikuzLayout] = None,
+    extras: Optional[list[ExtraQuestion]] = None,
 ) -> Workbook:
     layout = layout or rikuz_layout(questions)
     wb = Workbook()
@@ -488,6 +513,7 @@ def build_rikuz_workbook(
         start_potential=start_potential,
         include_start_diff=include_start_diff,
         group_label=group_label,
+        extras=extras,
     )
     return wb
 
@@ -778,10 +804,9 @@ def generate_grouped_rikuz_from_nemala(
             "חסר קובץ ריכוז תחילת שנה — נדרש לעמודת «ציון פוטנציאל תחילת שנה»"
         )
 
-    layout = rikuz_layout(
-        load_var_names(Path(var_names_path)) if var_names_path else default_questions_from_assets(),
-        school_9_10=school_9_10,
-    )
+    var_names = load_var_names(Path(var_names_path)) if var_names_path else default_questions_from_assets()
+    layout = rikuz_layout(var_names, school_9_10=school_9_10)
+    extras = staff_extras(paths, var_names, layout)
     questions, students, scores, name_errors = staff_matrix_from_nemala(
         paths, questions=layout.questions
     )
@@ -802,6 +827,8 @@ def generate_grouped_rikuz_from_nemala(
     warnings: list[str] = []
     if layout.unweighted:
         warnings.append(unweighted_note(layout))
+    if any(q.by_order for q in extras):
+        warnings.append(by_order_note(extras))
     for iss in orphan_issues:
         msg = iss.get("הודעה") or iss.get("סוג", "")
         if msg:
@@ -832,6 +859,7 @@ def generate_grouped_rikuz_from_nemala(
         scores=scores,
         start_potential=start_pot,
         include_start_diff=include_start_diff,
+        extras=extras,
     )
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -868,6 +896,7 @@ def generate_rikuz(
     start_rikuz_path: Optional[Path] = None,
     student_id_order: Optional[list[str]] = None,
     layout: Optional[RikuzLayout] = None,
+    extras: Optional[list[ExtraQuestion]] = None,
 ) -> Path:
     layout = layout or rikuz_layout(load_var_names(var_names_path))
     questions, students, scores = staff_score_matrix(
@@ -886,6 +915,7 @@ def generate_rikuz(
         scores=scores,
         start_potential=start_pot,
         include_start_diff=include_diff,
+        extras=extras,
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     wb.save(output_path)
