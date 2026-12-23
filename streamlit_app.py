@@ -111,10 +111,13 @@ PROGRAM_LABELS = {
     "hamama": "חממה",
     "meitz": "מאיץ",
     "raidat": "ראידאת",
-    "school_t1": "בית ספר ט-י",
-    "school_yayb": "בית ספר יא-יב",
+    "school_t1": "בית ספר ט",
+    "school_y": "בית ספר י",
+    "school_yayb": "בית ספר יא",  # folder name from when יא-יב was one program
+    "school_yb": "בית ספר יב",
 }
-SCHOOL_9_10 = "בית ספר ט-י"  # 10 profile questions; every other program has 14
+# Grades with 10 profile questions; every other program has 14
+SCHOOL_9_10 = {"בית ספר ט", "בית ספר י"}
 PERIOD_HE = {
     "START_OF_YEAR": "תחילת שנה",
     "MID_YEAR": "אמצע שנה",
@@ -240,9 +243,10 @@ def esc(text) -> str:
 def display_program_label(label: str) -> str:
     text = re.sub(r"\s+קוד\s*$", "", (label or "").strip())
     if text.startswith("בית ספר"):
-        # runs saved before the split into grades («בית ספר») are grades 9-10
-        upper = re.search(r"י[\"'׳״]?[אב](?![א-ת])", text)
-        return PROGRAM_LABELS["school_yayb"] if upper else SCHOOL_9_10
+        # the first grade named («בית ספר יא-יב» → יא); older runs without one are grade 9
+        rest = re.sub(r"[\"'׳״]", "", text.removeprefix("בית ספר"))
+        grade = re.search(r"(?<![א-ת])(יא|יב|י|ט)(?![א-ת])", rest)
+        return f"בית ספר {grade.group(1) if grade else 'ט'}"
     return text
 
 
@@ -844,7 +848,7 @@ def run_full_pipeline(paths, program_label, year, period, include_peers, gen_pdf
     start_rikuz = uploads / "start_rikuz.xlsx"
     layout = rikuz_layout(
         load_var_names(var_names_path),
-        school_9_10=display_program_label(program_label) == SCHOOL_9_10,
+        school_9_10=display_program_label(program_label) in SCHOOL_9_10,
     )
     if layout.unweighted:
         warnings.append(unweighted_note(layout))
@@ -952,8 +956,8 @@ with st.sidebar:
         program_label = st.text_input("שם התוכנית החדשה", placeholder="למשל: מאיץ צפון").strip()
     else:
         program_label = choice
-    if display_program_label(program_label) == SCHOOL_9_10:
-        st.caption("שכבות ט-י: ריכוז הציונים מחושב לפי 10 שאלות, בלי «זהות ושייכות»")
+    if display_program_label(program_label) in SCHOOL_9_10:
+        st.caption("שכבות ט ו-י: ריכוז הציונים מחושב לפי 10 שאלות, בלי «זהות ושייכות»")
 
     year = st.text_input("שנה", value=st.session_state.selected_year).strip()
     saved_years = sorted(
@@ -1122,7 +1126,7 @@ if rikuz_mode:
                         start_rikuz_path=start_rikuz if is_end else None,
                         include_start_diff=is_end,
                         var_names_path=rikuz_vars if rikuz_vars.exists() else None,
-                        school_9_10=display_program_label(program_label) == SCHOOL_9_10,
+                        school_9_10=display_program_label(program_label) in SCHOOL_9_10,
                     )
                 st.session_state.rikuz_only_bytes = out_path.read_bytes()
                 st.session_state.rikuz_only_name = (
