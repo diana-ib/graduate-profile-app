@@ -136,6 +136,19 @@ class DatabaseBuilder:
             df = df.drop(columns=COLS_TO_DROP, errors="ignore")
         return df
 
+    def columns_without_id(self, path: Path) -> dict[str, int]:
+        """Score columns whose header has no ID, so they belong to no student: {header: count}."""
+        df = self.process_file(path, is_self=False, drop=True)
+        out: dict[str, int] = {}
+        for i, col in enumerate(df.columns):
+            label = re.sub(r"\s*-\s*Q\d+\s*$", "", str(col), flags=re.I).strip()
+            if not label or self.get_person_id(col) or any(h in label for h in _ATZMIT_META_HINTS):
+                continue
+            answers = df.iloc[:, i].dropna()
+            if len(answers) and pd.to_numeric(answers, errors="coerce").between(0, 10).all():
+                out[label] = out.get(label, 0) + 1
+        return out
+
     def read_segel(self, path: Path) -> pd.DataFrame:
         df = self.process_file(path, is_self=False, drop=False)
         df = df.drop(columns=[c for c in COLS_TO_DROP if c in df.columns], errors="ignore")
@@ -301,14 +314,19 @@ class DatabaseBuilder:
         ]
         dfs = []
         for q in questions:
-            q_cols = [c for c in df.columns if self.get_question_heb(c) == q]
-            if not q_cols:
+            # By position: several columns can carry exactly the same header, and picking
+            # them by name would return every one of them once per occurrence.
+            q_idx = [
+                i
+                for i, c in enumerate(df.columns)
+                if self.get_person_id(c) and self.get_question_heb(c) == q
+            ]
+            if not q_idx:
                 continue
-            q_df = df[q_cols].apply(pd.to_numeric, errors="coerce")
+            q_df = df.iloc[:, q_idx].apply(pd.to_numeric, errors="coerce")
             q_df = q_df.mask(q_df == 0)
-            q_df.columns = [self.get_person_id(c) for c in q_cols]
-            q_df = q_df.loc[:, [c is not None and c != "" for c in q_df.columns]]
-            if q_df.empty or q_df.shape[1] == 0:
+            q_df.columns = [self.get_person_id(df.columns[i]) for i in q_idx]
+            if q_df.empty:
                 continue
             q_df = q_df.T
             q_df = q_df.groupby(level=0).mean()
@@ -433,6 +451,13 @@ def build_database(
                 mask.append(False)
         segel_scores_df = segel_scores_df.loc[mask]
 
+    without_id: list[tuple[str, str, int]] = []
+    for _a, segel_path, amitim_path in sets:
+        for kind, path in ((TYPE_SEGEL, segel_path), (TYPE_AMITIM, amitim_path)):
+            if path.exists() and (kind == TYPE_SEGEL or include_peers):
+                found = builder.columns_without_id(path)
+                without_id += [(kind, label, n) for label, n in found.items()]
+
     csv_path = data_dir / "database.csv"
     df.to_csv(csv_path, index=False, encoding="utf-8-sig")
 
@@ -450,4 +475,5 @@ def build_database(
         "question_count": df["question"].nunique(),
         "type_counts": type_counts,
         "row_count": len(df),
+        "columns_without_id": without_id,
     }

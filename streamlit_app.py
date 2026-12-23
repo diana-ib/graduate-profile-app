@@ -803,6 +803,10 @@ def run_full_pipeline(paths, program_label, year, period, include_peers, gen_pdf
             include_peers=include_peers,  # each group's peer file is used if it was uploaded
             group_dirs=group_dirs,
         )
+        for kind, label, n in summary["columns_without_id"]:
+            warnings.append(
+                f"בקובץ הערכת {kind} יש {n} עמודות ציונים בלי ת.ז. בכותרת, ולכן הן לא נכנסו לחישובים: «{label}»"
+            )
     elif resolve_input_file(data, "database"):
         summary = {"row_count": None, "student_count": None, "type_counts": {}}
     else:

@@ -89,6 +89,16 @@ def main():
         q, s, r = run(tmp, [("אבו מבחן סמי", "200000022", 4), ("זר גמור", "399999999", 7)], {})
         assert not q and [p.pid for p in s] == ["399999999"] and r == {200000022: 4}
 
+        # many columns under one header with no ID: no crash, and they are reported
+        path = tmp / "up" / "segel.xlsx"
+        staff_file(path, good)
+        raw = pd.read_excel(path, header=None).astype(object)
+        for c in range(raw.shape[1], raw.shape[1] + 25):
+            raw[c] = [None, "שאלה בלי תעודת זהות", None, 7]
+        raw.to_excel(path, index=False, header=False)
+        res = build_database(tmp / "up", tmp / "data")
+        assert res["columns_without_id"] == [("סגל", "שאלה בלי תעודת זהות", 25)]
+
     # cards: only VAR questions; an unknown VAR question still gets a place
     cards = questions_for_cards({"תחום": ["ש1 - מנהיגות", "ש9 - לא בקובץ"]}, Q)
     assert [q for qs in cards.values() for q in qs] == Q
